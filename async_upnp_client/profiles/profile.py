@@ -262,11 +262,13 @@ class UpnpProfileDevice:
                 if isinstance(err, UpnpConnectionError):
                     # Device has gone offline
                     self.profile_device.available = False
-                _LOGGER.warning("Failed (re-)subscribing to: %s, reason: %r", sid, err)
                 if notify_errors:
+                    _LOGGER.warning("Failed (re-)subscribing to: %s, reason: %r", sid, err)
                     # Notify event listeners that something has changed
                     self._on_event(service, [])
                 else:
+                    # The error is raised, so the caller decides how to report it
+                    _LOGGER.debug("Failed (re-)subscribing to: %s, reason: %r", sid, err)
                     raise
             else:
                 self._subscriptions[new_sid] = now + timeout.total_seconds()
@@ -347,7 +349,8 @@ class UpnpProfileDevice:
             if isinstance(err, UpnpResponseError) and not self._subscriptions:
                 _LOGGER.debug("Device rejected subscription request: %r", err)
             else:
-                _LOGGER.warning("Failed subscribing to service: %r", err)
+                # The error is raised, so the caller decides how to report it
+                _LOGGER.debug("Failed subscribing to service: %r", err)
             # Unsubscribe anything that was subscribed, no half-done subscriptions
             try:
                 await self.async_unsubscribe_services()
