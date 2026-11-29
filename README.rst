@@ -33,7 +33,7 @@ The `UPnP Device Architecture <https://openconnectivity.org/upnp-specs/UPnP-arch
    * Section 1.1 SSDP: ``async_upnp_client.ssdp``
    * Section 1.2 Advertisement: ``async_upnp_client.advertisement`` provides basic functionality to receive advertisements.
    * Section 1.3 Search: ``async_upnp_client.search`` provides basic functionality to do search requests and gather the responses.
-   * ``async_upnp_client.ssdp_client`` contains the ``SsdpListener`` which combines advertisements and search to get the known devices and provides callbacks on changes. It is meant as something which runs continuously to provide useful information about the SSDP-active devices.
+   * ``async_upnp_client.ssdp_listener`` contains the ``SsdpListener`` which combines advertisements and search to get the known devices and provides callbacks on changes. It is meant as something which runs continuously to provide useful information about the SSDP-active devices.
 * Chapter 2 Description / Chapter 3 Control
    * ``async_upnp_client.client_factory``/``async_upnp_client.client`` provide a series of classes to get information about the device/services using the 'description', and interact with these devices.
    * ``async_upnp_client.server`` provides a series of classes to set up a UPnP server, including SSDP discovery/advertisements.
@@ -46,12 +46,14 @@ There are several 'profiles' which a device can implement to provide a standard 
    * ``async_upnp_client.profiles.igd``
 * Digital Living Network Alliance (DLNA)
    * ``async_upnp_client.profiles.dlna``
+* OpenHome Media (OHMedia)
+   * ``async_upnp_client.profiles.ohmedia``
 * Printers
    * ``async_upnp_client.profiles.printer``
 
 For examples on how to use ``async_upnp_client``, see ``examples``/ .
 
-Note that this library is most likely does not fully implement all functionality from the UPnP Device Architecture document and/or contains errors/bugs/mis-interpretations.
+Note that this library most likely does not fully implement all functionality from the UPnP Device Architecture document and/or contains errors/bugs/mis-interpretations.
 
 
 Contributing
@@ -68,7 +70,7 @@ Development is done on the ``development`` branch.
 ``pre-commit`` is used to run several checks before committing. You can install ``pre-commit`` and the git-hook by doing::
 
     $ pip install pre-commit
-    $ pre-commit --install
+    $ pre-commit install
 
 The `Open Connectivity Foundation <https://openconnectivity.org/>`_ provides a bundle with all `UPnP Specifications <https://openconnectivity.org/developer/specifications/upnp-resources/upnp/>`_.
 
@@ -76,9 +78,9 @@ The `Open Connectivity Foundation <https://openconnectivity.org/>`_ provides a b
 Changes
 -------
 
-Changes are recorded using `Towncier <https://towncrier.readthedocs.io/>`_. Once a new release is created, towncrier is used to create the file ``CHANGES.rst``.
+Changes are recorded using `Towncrier <https://towncrier.readthedocs.io/>`_. Once a new release is created, towncrier is used to create the file ``CHANGES.rst``.
 
-To create a new change run:
+To create a new change run::
 
     $ towncrier create <pr-number>.<change type>
 
@@ -206,7 +208,7 @@ An example of searching for devices::
         "USN": "uuid:e3a17dd5-9d85-3131-3c34-b827eb498d72::upnp:rootdevice",
         "_timestamp": "2018-10-27 12:43:09.125408",
         "_host": "192.168.178.1",
-        "_port": 49152
+        "_port": 49152,
         "_udn": "uuid:e3a17dd5-9d85-3131-3c34-b827eb498d72",
         "_source": "search"
     }
@@ -225,7 +227,7 @@ An example of listening for advertisements, note that the program stays running 
         "USN": "uuid:99cb221c-1f15-c620-dc29-395f415623c6::urn:schemas-wifialliance-org:device:WFADevice:1",
         "_timestamp": "2018-12-23 11:22:47.154293",
         "_host": "192.168.178.1",
-        "_port": 1900
+        "_port": 1900,
         "_udn": "uuid:99cb221c-1f15-c620-dc29-395f415623c6",
         "_source": "advertisement"
     }
