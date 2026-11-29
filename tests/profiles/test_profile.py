@@ -310,7 +310,37 @@ class TestUpnpProfileDevice:
         assert profile.is_subscribed is False
 
     @pytest.mark.asyncio
-    async def test_auto_resubscribe_fail(self) -> None:
+    async def test_manual_resubscribe_fail(self, caplog: pytest.LogCaptureFixture) -> None:
+        """Test a failed manual resubscribe raises and only logs at debug level."""
+        caplog.set_level(logging.DEBUG)
+        requester = UpnpTestRequester(RESPONSE_MAP)
+        factory = UpnpFactory(requester)
+        device = await factory.async_create_device("http://dlna_dmr:1234/device.xml")
+        notify_server = UpnpTestNotifyServer(
+            requester=requester,
+            source=("192.168.1.2", 8090),
+        )
+        event_handler = notify_server.event_handler
+        profile = DmrDevice(device, event_handler=event_handler)
+
+        await profile.async_subscribe_services(auto_resubscribe=False)
+        assert profile.is_subscribed is True
+
+        # Resubscribing and the subsequent retry subscribe fail, which is raised to the caller
+        requester.exceptions.append(UpnpCommunicationError("resubscribe"))
+        requester.exceptions.append(UpnpConnectionError("subscribe"))
+        with pytest.raises(UpnpConnectionError):
+            await profile.async_subscribe_services(auto_resubscribe=False)
+
+        # No half-done subscriptions
+        assert profile.is_subscribed is False
+
+        # The error is raised, so it is only logged at debug level
+        assert "Failed (re-)subscribing to" in caplog.text
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    @pytest.mark.asyncio
+    async def test_auto_resubscribe_fail(self, caplog: pytest.LogCaptureFixture) -> None:
         """Test auto-resubscription when the device goes offline."""
         requester = UpnpTestRequester(RESPONSE_MAP)
         factory = UpnpFactory(requester)
@@ -347,6 +377,9 @@ class TestUpnpProfileDevice:
         # Device will still be subscribed because a notification was sent via
         # on_event instead of raising an exception.
         assert profile.is_subscribed is True
+        # The error is not raised, so it is logged as a warning
+        assert "Failed (re-)subscribing to" in caplog.text
+        assert any(r.levelno == logging.WARNING for r in caplog.records)
 
         # Unsubscribe should still work
         await profile.async_unsubscribe_services()
