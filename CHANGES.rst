@@ -1,3 +1,12 @@
+async_upnp_client 0.49.1 (2026-11-29)
+=====================================
+
+Bugfixes
+--------
+
+- ``UpnpProfileDevice.async_subscribe_services()`` logs a failed subscription or re-subscription at debug level instead of warning, since the error is raised to the caller. This stops callers that retry periodically from flooding the log. Failed re-subscriptions from the automatic re-subscribe loop are still logged as a warning. (#342)
+
+
 async_upnp_client 0.49.0 (2026-10-11)
 =====================================
 
