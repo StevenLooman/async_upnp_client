@@ -177,6 +177,22 @@ async def test_ssdp_protocol_handles_broken_headers() -> None:
     async_on_data_mock.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_ssdp_protocol_handles_duplicate_headers() -> None:
+    """Test SsdpProtocol ignores a packet repeating a header aiohttp allows once."""
+    msg = (
+        b"HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age = 1800\r\nSERVER: Linux UPnP/1.0\r\nSERVER: Linux UPnP/1.0\r\n\r\n"
+    )
+    addr = ("addr", 123)
+    loop = asyncio.get_event_loop()
+
+    async_on_data_mock = AsyncMock()
+    protocol = SsdpProtocol(loop, async_on_data=async_on_data_mock)
+    protocol.transport = MagicMock()
+    protocol.datagram_received(msg, addr)
+    async_on_data_mock.assert_not_awaited()
+
+
 def test_decode_ssdp_packet_v6() -> None:
     """Test SSDP response decoding."""
     msg = (
