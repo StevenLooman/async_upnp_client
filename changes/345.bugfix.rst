@@ -1,0 +1,1 @@
+``SsdpProtocol`` ignores a packet that aiohttp rejects for repeating a header it allows once, such as ``SERVER``, instead of letting ``BadHttpMessage`` reach the event loop's exception handler.
