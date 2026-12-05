@@ -11,7 +11,7 @@ from ipaddress import IPv4Address, IPv6Address, ip_address
 from typing import Any, Callable, Coroutine, cast
 from urllib.parse import urlsplit, urlunsplit
 
-from aiohttp.http_exceptions import InvalidHeader
+from aiohttp.http_exceptions import BadHttpMessage
 from aiohttp.http_parser import HeadersParser
 from multidict import CIMultiDictProxy
 
@@ -283,7 +283,9 @@ class SsdpProtocol(DatagramProtocol):
         if is_valid_ssdp_packet(data):
             try:
                 request_line, headers = decode_ssdp_packet(data, self.local_addr, addr)
-            except InvalidHeader as exc:
+            except BadHttpMessage as exc:
+                # InvalidHeader is one; a repeated singleton header, such as
+                # two SERVER lines, raises BadHttpMessage itself
                 _LOGGER.debug("Ignoring received packet with invalid headers: %s", exc)
                 return
 
