@@ -1,5 +1,6 @@
 """async_upnp_client.client_factory module."""
 
+import dataclasses
 import logging
 import urllib.parse
 from typing import Any, Callable, Mapping, Sequence
@@ -462,6 +463,8 @@ class UpnpFactory:
         """Get a url."""
         bare_request = HttpRequest("GET", url, {}, None)
         request = self._on_pre_receive_device_spec(bare_request)
+        # A redirect may lead to another host than the one which was checked, also if a hook built a new request.
+        request = dataclasses.replace(request, allow_redirects=False)
         bare_response = await self.requester.async_http_request(request)
         response = self._on_post_receive_device_spec(bare_response)
         return self._read_spec_from_reponse(response)
@@ -470,6 +473,8 @@ class UpnpFactory:
         """Get a url."""
         bare_request = HttpRequest("GET", url, {}, None)
         request = self._on_pre_receive_service_spec(bare_request)
+        # A redirect would bypass _service_urls_valid(), also if a hook built a new request.
+        request = dataclasses.replace(request, allow_redirects=False)
         bare_response = await self.requester.async_http_request(request)
         response = self._on_post_receive_service_spec(bare_response)
         return self._read_spec_from_reponse(response)

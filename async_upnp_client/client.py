@@ -118,7 +118,10 @@ class UpnpRequester(ABC):
     """
     Abstract base class used for performing async HTTP requests.
 
-    Implement method async_do_http_request() in your concrete class.
+    Implement method async_http_request() in your concrete class.
+
+    An implementation must not follow HTTP redirects if HttpRequest.allow_redirects is False, but return the
+    redirect response itself. Otherwise a device can have requests sent to other hosts.
     """
 
     # pylint: disable=too-few-public-methods
@@ -358,6 +361,7 @@ class UpnpDevice:
         """Ping the device."""
         bare_request = HttpRequest("GET", self.device_url, {}, None)
         request = self.on_pre_receive_device_spec(bare_request)
+        request = dataclasses.replace(request, allow_redirects=False)
         await self.requester.async_http_request(request)
 
     def __str__(self) -> str:
@@ -686,6 +690,8 @@ class UpnpAction:
         if request_timeout is not None and request.timeout is None:
             # keep the timeout if a pre-call hook built a new request
             request = dataclasses.replace(request, timeout=request_timeout)
+        # Never follow a redirect, which may lead to another host than the device, also if a hook built a new request.
+        request = dataclasses.replace(request, allow_redirects=False)
         bare_response = await self.service.requester.async_http_request(request)
         response = self.service.on_post_call_action(self, bare_response)
         if not isinstance(response.body, str):
@@ -753,7 +759,7 @@ class UpnpAction:
             "Content-Type": 'text/xml; charset="utf-8"',
         }
 
-        return HttpRequest("POST", control_url, headers, body, timeout=request_timeout)
+        return HttpRequest("POST", control_url, headers, body, timeout=request_timeout, allow_redirects=False)
 
     def _format_request_args(self, **kwargs: Any) -> str:
         self.validate_arguments(**kwargs)

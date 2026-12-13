@@ -192,7 +192,7 @@ class UpnpEventHandler:
             "HOST": urlparse(service.event_sub_url).netloc,
             "CALLBACK": f"<{self.callback_url}>",
         }
-        backlog_request = HttpRequest("SUBSCRIBE", service.event_sub_url, headers, None)
+        backlog_request = HttpRequest("SUBSCRIBE", service.event_sub_url, headers, None, allow_redirects=False)
         response = await self._requester.async_http_request(backlog_request)
 
         # check results
@@ -240,7 +240,7 @@ class UpnpEventHandler:
             "SID": sid,
             "TIMEOUT": "Second-" + str(int(timeout.total_seconds())),
         }
-        request = HttpRequest("SUBSCRIBE", service.event_sub_url, headers, None)
+        request = HttpRequest("SUBSCRIBE", service.event_sub_url, headers, None, allow_redirects=False)
         response = await self._requester.async_http_request(request)
 
         # check results
@@ -341,7 +341,7 @@ class UpnpEventHandler:
             "HOST": urlparse(service.event_sub_url).netloc,
             "SID": sid,
         }
-        request = HttpRequest("UNSUBSCRIBE", service.event_sub_url, headers, None)
+        request = HttpRequest("UNSUBSCRIBE", service.event_sub_url, headers, None, allow_redirects=False)
         response = await self._requester.async_http_request(request)
 
         # check results

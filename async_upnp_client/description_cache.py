@@ -123,7 +123,8 @@ class DescriptionCache:
         """Download a description from location."""
         try:
             for _ in range(2):
-                request = HttpRequest("GET", location, {}, None)
+                # Do not follow redirects: only location itself was checked, see is_valid_location().
+                request = HttpRequest("GET", location, {}, None, allow_redirects=False)
                 response = await self._requester.async_http_request(request)
                 if response.status_code != 200:
                     raise UpnpResponseError(status=response.status_code, headers=response.headers)
