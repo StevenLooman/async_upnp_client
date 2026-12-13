@@ -62,6 +62,10 @@ def test_str_to_time() -> None:
     assert str_to_time("-0:0:10") == timedelta(hours=0, minutes=0, seconds=-10)
 
     assert str_to_time("") is None
+
+    # Too large for a timedelta, or for int().
+    assert str_to_time("123456789012345:00:00") is None
+    assert str_to_time("9" * 5000 + ":00:00") is None
     assert str_to_time(" ") is None
 
 
@@ -79,6 +83,13 @@ def test_parse_date_time() -> None:
     assert parse_date_time("2012-07-19T12:28:14Z") == datetime(2012, 7, 19, 12, 28, 14, tzinfo=tz0)
     assert parse_date_time("2012-07-19T12:28:14+01:00") == datetime(2012, 7, 19, 12, 28, 14, tzinfo=tz1)
     assert parse_date_time("2012-07-19T12:28:14 +01:00") == datetime(2012, 7, 19, 12, 28, 14, tzinfo=tz1)
+
+
+@pytest.mark.parametrize("value", ["", "x", "9:00", "+1:00", "banana", "99:99:99"])
+def test_parse_date_time_invalid(value: str) -> None:
+    """An invalid value is a ValueError, also if it is too short to have a timezone."""
+    with pytest.raises(ValueError):
+        parse_date_time(value)
 
 
 TEST_ADDRESSES = [

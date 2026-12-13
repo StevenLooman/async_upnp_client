@@ -403,6 +403,28 @@ async def test_subscribe_refuses_callback(upnp_server: UpnpServerTuple, callback
     assert not _test_service(upnp_server)._subscribers
 
 
+@pytest.mark.parametrize("timeout", ["Second-x", "Second-1000000000000", "Second-" + "9" * 30])
+async def test_subscribe_invalid_timeout(upnp_server: UpnpServerTuple, timeout: str) -> None:
+    """A TIMEOUT which is not a number or is too large is a bad request, and does not affect the subscription."""
+    # pylint: disable=redefined-outer-name
+    http_client = upnp_server.http_client
+    callback = f"<{upnp_server.callback.url('/foo/bar')}>"
+    path = "/upnp/event/TestServerService"
+
+    response = await http_client.request("SUBSCRIBE", path, headers={"CALLBACK": callback, "TIMEOUT": timeout})
+    assert response.status == 400
+    assert not upnp_server.callback.requests
+
+    response = await http_client.request("SUBSCRIBE", path, headers={"CALLBACK": callback, "TIMEOUT": "Second-30"})
+    sid = response.headers["SID"]
+    await _wait_for_subscriber(upnp_server, sid)
+    response = await http_client.request("SUBSCRIBE", path, headers={"SID": sid, "TIMEOUT": timeout})
+    assert response.status == 400
+    subscriber = _test_service(upnp_server).get_subscriber(sid)
+    assert subscriber
+    assert subscriber.timeout == 30
+
+
 @pytest.mark.asyncio
 async def test_subscribe_uses_first_acceptable_delivery_url(upnp_server: UpnpServerTuple) -> None:
     """Of several delivery URLs in CALLBACK (UDA 1.1 section 4.1.2), the first acceptable one is used."""

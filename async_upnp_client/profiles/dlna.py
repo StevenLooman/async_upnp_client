@@ -173,7 +173,10 @@ def _parse_last_change_event(text: str) -> Mapping[str, Mapping[str, str]]:
     """
     content_handler = DlnaDmrEventContentHandler()
     error_handler = DlnaDmrEventErrorHandler()
-    parseString(text.encode(), content_handler, error_handler)
+    try:
+        parseString(text.encode(), content_handler, error_handler)
+    except DefusedXmlException as err:
+        _LOGGER.debug("Refused to parse LastChange event: %s", err)
     return content_handler.changes
 
 
