@@ -6,7 +6,7 @@ This file provides guidance to AI coding agents when working with code in this r
 
 ## Commands
 
-Everything runs through `tox`; each environment installs its own pinned tools from `requirements/tox-<env>/requirements.txt`. The local `.venv` has `tox`, `towncrier`, `bump2version`, `griffe` and `pre-commit`, but not the test plugins (`pytest-asyncio`, `pytest-aiohttp`) or the linters, so running `pytest` directly from it fails at collection.
+Everything runs through `tox`; each environment installs its own pinned tools from `requirements/tox-<env>/requirements.txt`. The local `.venv` has `tox`, `towncrier`, `bump2version`, `griffe` and `pre-commit`, but not the test plugins (`pytest-asyncio`, `pytest-aiohttp`) or most linters, so running `pytest` directly from it fails at collection.
 
 ```sh
 tox                                   # all Python versions + all linters (what CI runs)
@@ -18,7 +18,7 @@ tox -e pylint
 tox -e mypy
 tox -e codespell
 tox -e deptry
-tox -e griffe                         # propose the next version (scripts/next_bump.py)
+tox -e griffe                         # propose the next version (scripts/next_bump.py); exits 1 without pending fragments
 ```
 
 `ruff`, `pylint`, `codespell` and `mypy` check both `async_upnp_client` and `tests`. To apply formatting rather than check it, run `ruff format` / `ruff check --fix` (or let `pre-commit` do it).
@@ -52,6 +52,8 @@ The core (`client.py`, `client_factory.py`, `event_handler.py`, `profiles/`) nev
 
 This is what makes the tests work without a network: `tests/conftest.py` provides `UpnpTestRequester`, which answers from `RESPONSE_MAP`, a dict of `(method, url)` to `HttpResponse` built from the XML files in `tests/fixtures/`. A test for a new device, service or action adds a fixture file and an entry to that map (or to a copy of it in the test). `UpnpRecordingTestRequester` additionally records requests and can answer named actions with an empty SOAP response. `UpnpTestNotifyServer` stands in for the notify server.
 
+Requests to a device or control point must set `allow_redirects=False`; the `HttpRequest` default is `True`. Only the original URL is validated, so following a redirect allows SSRF (CWE-918). Enforce it after any `on_pre_*` hook, since a hook may build a new request.
+
 ### Client object model
 
 `UpnpFactory.async_create_device(description_url)` fetches the device description and each service's SCPD and builds the tree `UpnpDevice` → `UpnpService` → `UpnpAction` / `UpnpStateVariable` (all in `client.py`). Embedded devices are supported; use `all_devices` / `all_services` to walk the whole tree.
@@ -73,6 +75,8 @@ This is what makes the tests work without a network: `tests/conftest.py` provide
 - `ssdp.py`: packet building/decoding, `SsdpProtocol` and socket set-up. Packet and header parsing is on a hot path (Home Assistant receives a lot of SSDP traffic) and is cached with `lru_cache`; headers are `CaseInsensitiveDict` (`utils.py`).
 - `advertisement.py` (`SsdpAdvertisementListener`) and `search.py` (`SsdpSearchListener`, `async_search`) are the two thin primitives.
 - `ssdp_listener.py` (`SsdpListener`, `SsdpDeviceTracker`, `SsdpDevice`) combines both into a long-running tracker of the devices on the network, with callbacks on changes. It also validates what it receives (for example `is_valid_location`), since SSDP input is untrusted.
+- `device_updater.py` (`DeviceUpdater`) listens for advertisements and updates an existing `UpnpDevice` in place.
+- `description_cache.py` (`DescriptionCache`) fetches and caches device descriptions by location, including failures.
 - All SSDP code takes addresses as `AddressTupleVXType`. IPv6 multicast needs a `scope_id`; see the "IPv6 support" section of `README.rst`.
 
 ### Server
@@ -81,7 +85,7 @@ This is what makes the tests work without a network: `tests/conftest.py` provide
 
 ### Exceptions
 
-Everything raised derives from `UpnpError` (`exceptions.py`). Several classes also inherit from the matching aiohttp or built-in exception (`UpnpConnectionError` is an `aiohttp.ClientConnectionError`, `UpnpConnectionTimeoutError` a `TimeoutError`, `UpnpXmlParseError` an `ET.ParseError`) so existing `except` clauses in consumers keep working. Keep that dual inheritance when touching the hierarchy.
+Library-specific errors derive from `UpnpError` (`exceptions.py`); lookups and argument checks can also raise built-ins such as `KeyError` and `ValueError`. Several classes also inherit from the matching aiohttp or built-in exception (`UpnpConnectionError` is an `aiohttp.ClientConnectionError`, `UpnpConnectionTimeoutError` a `TimeoutError`, `UpnpXmlParseError` an `ET.ParseError`) so existing `except` clauses in consumers keep working. Keep that dual inheritance when touching the hierarchy.
 
 ### Public API
 
