@@ -63,6 +63,14 @@ class DeviceUpdater:
 
     async def _async_on_byebye(self, headers: CaseInsensitiveDict) -> None:
         """Handle on byebye."""
+        # Ensure for root devices only.
+        if headers.get("nt") != "upnp:rootdevice":
+            return
+
+        # Ensure for our device.
+        if headers.get("_udn") != self._device.udn:
+            return
+
         _LOGGER.debug("Handling on_byebye: %s", headers)
         self._device.available = False
 

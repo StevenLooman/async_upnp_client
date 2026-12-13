@@ -73,3 +73,23 @@ async def test_new_location_reinits_device(method: str) -> None:
     updater._factory.async_create_device.assert_awaited_once_with(NEW_DEVICE_URL)
     assert updater._device.ssdp_headers["BOOTID.UPNP.ORG"] == "2"
     assert updater._device.available
+
+
+@pytest.mark.parametrize(
+    ("changes", "available"),
+    [
+        ({}, False),
+        ({"_udn": "uuid:another-device"}, True),
+        ({"NT": "urn:schemas-upnp-org:service:RenderingControl:1"}, True),
+    ],
+)
+async def test_byebye(changes: dict[str, str], available: bool) -> None:
+    """Only a byebye of the root device itself makes the device unavailable."""
+    # pylint: disable=protected-access
+    updater = await _updater(UpnpRecordingTestRequester(RESPONSE_MAP))
+    updater._device.available = True
+    headers = CaseInsensitiveDict({"NT": "upnp:rootdevice", "_udn": updater._device.udn, **changes})
+
+    await updater._async_on_byebye(headers)
+
+    assert updater._device.available is available
