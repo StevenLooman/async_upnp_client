@@ -1,0 +1,1 @@
+Parse SSDP packets that repeat a header aiohttp allows only once, such as ``SERVER``, or whose status line is not valid UTF-8, instead of raising in ``SsdpProtocol.datagram_received``. This requires aiohttp 3.12.14 or later.

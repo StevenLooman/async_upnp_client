@@ -177,6 +177,45 @@ async def test_ssdp_protocol_handles_broken_headers() -> None:
     async_on_data_mock.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_ssdp_protocol_handles_duplicate_headers() -> None:
+    """Test SsdpProtocol parses a packet repeating a header aiohttp allows once."""
+    msg = (
+        b"HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age = 1800\r\nSERVER: Linux UPnP/1.0\r\nSERVER: Linux UPnP/1.0\r\n\r\n"
+    )
+    addr = ("addr", 123)
+    loop = asyncio.get_running_loop()
+
+    on_data_mock = MagicMock()
+    protocol = SsdpProtocol(loop, on_data=on_data_mock)
+    protocol.transport = MagicMock()
+    protocol.datagram_received(msg, addr)
+
+    on_data_mock.assert_called_once()
+    request_line, headers = on_data_mock.call_args.args
+    assert request_line == "HTTP/1.1 200 OK"
+    assert headers["cache-control"] == "max-age = 1800"
+    assert headers["server"] == "Linux UPnP/1.0"
+
+
+@pytest.mark.asyncio
+async def test_ssdp_protocol_handles_undecodable_request_line() -> None:
+    """Test SsdpProtocol parses a packet whose request line is not valid UTF-8."""
+    msg = b"HTTP/1.1 200 OK\xff\r\nCACHE-CONTROL: max-age = 1800\r\n\r\n"
+    addr = ("addr", 123)
+    loop = asyncio.get_running_loop()
+
+    on_data_mock = MagicMock()
+    protocol = SsdpProtocol(loop, on_data=on_data_mock)
+    protocol.transport = MagicMock()
+    protocol.datagram_received(msg, addr)
+
+    on_data_mock.assert_called_once()
+    request_line, headers = on_data_mock.call_args.args
+    assert request_line == "HTTP/1.1 200 OK\ufffd"
+    assert headers["cache-control"] == "max-age = 1800"
+
+
 def test_decode_ssdp_packet_v6() -> None:
     """Test SSDP response decoding."""
     msg = (
