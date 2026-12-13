@@ -1,1 +1,0 @@
-``DeviceUpdater`` only marks its device as unavailable on a byebye of that device, instead of on a byebye of any device.

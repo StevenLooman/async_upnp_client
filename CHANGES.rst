@@ -1,3 +1,35 @@
+async_upnp_client 0.49.2 (2026-12-13)
+=====================================
+
+Bugfixes
+--------
+
+- **Do not follow HTTP redirects of UPnP devices (GHSA-hgjw-7pcx-wqrh, CWE-918)**
+
+  The URLs of a service are checked to be on the same host as the device description since 0.47.1 (GHSA-94v4-2fvf-ff8p), and discovered locations are checked not to be a loopback or IPv4 link-local address. HTTP redirects were followed without any check, so a rogue device could answer a request with a redirect and still have it sent to the loopback interface of the client or to another host.
+
+  Redirects are no longer followed when retrieving device and service descriptions, calling actions, pinging a device, and subscribing to, renewing and unsubscribing from events. A redirect is now handled like any other unexpected HTTP status: an ``UpnpResponseError`` is raised, or for ``DescriptionCache`` no description is returned. A ping does not look at the HTTP status, so it still succeeds. This also applies if an ``on_pre_*`` hook builds a new request. ``HttpRequest`` has a new field ``allow_redirects`` for this; implementations of ``UpnpRequester`` outside this library have to honour it.
+
+  Devices which redirect these requests, also to a URL on the same host, no longer work. Redirects of the URL of media to play, as given to ``DmrDevice.construct_play_media_metadata``, are still followed. (ghsa-hgjw-7pcx-wqrh)
+- **Prevent server-side request forgery through event subscriptions of UpnpServer (GHSA-w6hm-xg6j-3c6m, CWE-918)**
+
+  ``UpnpServer`` sent the event NOTIFY of a new subscription to the URL in its ``CALLBACK`` header without checking it, and followed redirects of the response. Anyone who could reach the server's HTTP port could make it send requests to its own loopback interface or to other hosts, and learn from the subscription's renewal whether a port was open. This is the class of CVE-2020-12695 ("CallStranger").
+
+  A new subscription is now only accepted with a delivery URL that is an ``http`` URL whose host is the IP address of the peer of the connection; otherwise it is answered with 412 Precondition Failed (UDA 1.1 section 4.1.2). The first acceptable delivery URL of ``CALLBACK`` is used, and it is rebuilt from the parsed address, so that the checked host is the host the events are sent to. An IPv6 link-local delivery URL gets the scope of the connection. Event NOTIFYs no longer follow redirects, for which ``HttpRequest`` has a new field ``allow_redirects``.
+
+  Control points whose delivery URL names a DNS name, or another address than the one they connect from (for example from behind NAT), are now refused. Behind a reverse proxy the peer is the proxy, which is then the only host events can be sent to. (ghsa-w6hm-xg6j-3c6m)
+- Parse SSDP packets that repeat a header aiohttp allows only once, such as ``SERVER``, or whose status line is not valid UTF-8, instead of raising in ``SsdpProtocol.datagram_received``. This requires aiohttp 3.12.14 or later. (#345)
+- ``DeviceUpdater`` ignores advertisements with a loopback, unspecified or IPv4 link-local ``LOCATION``, as ``SsdpListener`` already does. Any host on the network could have the device description retrieved from such a location (CWE-918). (#346)
+- ``DeviceUpdater`` only marks its device as unavailable on a byebye of that device, instead of on a byebye of any device. (#346)
+- Handle more malformed data of devices and control points, instead of letting an unexpected exception escape:
+
+  - A date/time value which is too short to be valid, such as an empty one, is an invalid value. It raised an ``IndexError``, which lost the whole event.
+  - A media position or duration which is too large is unknown (``None``), instead of raising an ``OverflowError``.
+  - An event which is not valid XML is answered with 400 Bad Request. If such an event arrived before the response to the subscription, subscribing failed.
+  - XML with an entity declaration, which is refused, raises an ``UpnpXmlContentError`` for descriptions and action responses. In non-strict mode a service with such a description is created without actions and state variables, like for other invalid XML.
+  - ``UpnpServer`` answers a SUBSCRIBE with a too large ``TIMEOUT`` with 400 Bad Request, instead of 500. (#346)
+
+
 async_upnp_client 0.49.1 (2026-11-29)
 =====================================
 

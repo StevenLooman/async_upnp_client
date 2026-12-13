@@ -1,1 +1,0 @@
-``DeviceUpdater`` ignores advertisements with a loopback, unspecified or IPv4 link-local ``LOCATION``, as ``SsdpListener`` already does. Any host on the network could have the device description retrieved from such a location (CWE-918).
