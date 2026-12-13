@@ -6,6 +6,7 @@ from async_upnp_client.advertisement import SsdpAdvertisementListener
 from async_upnp_client.client import UpnpDevice
 from async_upnp_client.client_factory import UpnpFactory
 from async_upnp_client.const import AddressTupleVXType
+from async_upnp_client.ssdp_listener import is_valid_location
 from async_upnp_client.utils import CaseInsensitiveDict
 
 _LOGGER = logging.getLogger(__name__)
@@ -80,6 +81,12 @@ class DeviceUpdater:
 
     async def _async_handle_alive_update(self, headers: CaseInsensitiveDict) -> None:
         """Handle on_alive or on_update."""
+        # Advertisements are not authenticated, so do not let one point us to, for example, a loopback address.
+        location = headers.get("LOCATION")
+        if location and not is_valid_location(location):
+            _LOGGER.debug("Ignoring advertisement with invalid location: %s", location)
+            return
+
         do_reinit = False
 
         # Handle BOOTID.UPNP.ORG.
@@ -101,7 +108,6 @@ class DeviceUpdater:
             do_reinit = True
 
         # Handle LOCATION.
-        location = headers.get("LOCATION")
         if location and self._device.device_url != location:
             _LOGGER.debug("New location: %s, old location: %s", location, self._device.device_url)
             do_reinit = True
