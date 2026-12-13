@@ -208,20 +208,24 @@ def time_to_str(time: timedelta) -> str:
 
 
 def str_to_time(string: str) -> timedelta | None:
-    """Convert a string to timedelta."""
+    """Convert a string to timedelta, or None if it is not a valid time."""
     match = TIME_RE.match(string)
     if not match:
         return None
 
     sign = -1 if match.group("sign") == "-" else 1
-    hours = int(match.group("h"))
-    minutes = int(match.group("m"))
-    seconds = int(match.group("s"))
-    if match.group("ms"):
-        msec = int(match.group("ms"))
-    else:
-        msec = 0
-    return sign * timedelta(hours=hours, minutes=minutes, seconds=seconds, milliseconds=msec)
+    try:
+        hours = int(match.group("h"))
+        minutes = int(match.group("m"))
+        seconds = int(match.group("s"))
+        if match.group("ms"):
+            msec = int(match.group("ms"))
+        else:
+            msec = 0
+        return sign * timedelta(hours=hours, minutes=minutes, seconds=seconds, milliseconds=msec)
+    except (OverflowError, ValueError):
+        # Too large for a timedelta, or too many digits for int().
+        return None
 
 
 def absolute_url(device_url: str, url: str) -> str:
@@ -246,8 +250,8 @@ def require_tzinfo(value: Any) -> Any:
 
 def parse_date_time(value: str) -> Any:
     """Parse a date/time/date_time value."""
-    # fix up timezone part
-    if value[-6] in ["+", "-"] and value[-3] == ":":
+    # fix up timezone part, slices as the value might be too short to have one
+    if value[-6:-5] in ["+", "-"] and value[-3:-2] == ":":
         value = value[:-3] + value[-2:]
     for pattern, parser in COMPILED_MATCHERS.items():
         if pattern.match(value):

@@ -208,8 +208,9 @@ class EventSubscriber:
         """Set timeout before unsubscribe."""
         if timeout is None:
             timeout = self.DEFAULT_TIMEOUT
-        self._timeout = timeout
+        # Do this first, as it raises an OverflowError if timeout is too large.
         self._expires = datetime.now() + timedelta(seconds=timeout)
+        self._timeout = timeout
 
     @property
     def expiration(self) -> datetime:
@@ -1214,17 +1215,21 @@ async def subscribe_handler(service: UpnpServerService, request: Request) -> Res
             return Response(status=400)
 
     subscriber = None
-    if sid:
-        subscriber = service.get_subscriber(sid)
-        if subscriber:
-            subscriber.timeout = timeout_val
-    elif callback_url:
-        peername = request.transport.get_extra_info("peername") if request.transport else None
-        delivery_url = _get_delivery_url(callback_url, peername)
-        if delivery_url:
-            subscriber = EventSubscriber(delivery_url, timeout_val)
-        else:
-            _LOGGER.debug("Refusing SUBSCRIBE from %s with CALLBACK %s", peername, callback_url)
+    try:
+        if sid:
+            subscriber = service.get_subscriber(sid)
+            if subscriber:
+                subscriber.timeout = timeout_val
+        elif callback_url:
+            peername = request.transport.get_extra_info("peername") if request.transport else None
+            delivery_url = _get_delivery_url(callback_url, peername)
+            if delivery_url:
+                subscriber = EventSubscriber(delivery_url, timeout_val)
+            else:
+                _LOGGER.debug("Refusing SUBSCRIBE from %s with CALLBACK %s", peername, callback_url)
+    except OverflowError:
+        # TIMEOUT is too large.
+        return Response(status=400)
 
     if not subscriber:
         # UDA 1.1 section 4.1.2: an unknown or expired SID, or a new

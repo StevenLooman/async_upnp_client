@@ -1,6 +1,7 @@
 """Unit tests for event handler module."""
 
 from datetime import timedelta
+from http import HTTPStatus
 from typing import Generator, Sequence
 from unittest.mock import Mock, patch
 
@@ -170,6 +171,52 @@ async def test_on_notify_upnp_event() -> None:
 
     state_var = service.state_variable("Volume")
     assert state_var.value == 60
+
+
+NOTIFY_HEADERS = {"NT": "upnp:event", "NTS": "upnp:propchange", "SID": "uuid:dummy"}
+
+
+@pytest.mark.parametrize("value", ["", "x", "9:00", "banana"])
+async def test_on_notify_invalid_date_time(value: str) -> None:
+    """An invalid date/time does not lose the other values of the event."""
+    requester = UpnpTestRequester(RESPONSE_MAP)
+    event_handler = UpnpTestNotifyServer(requester=requester, source=("192.168.1.2", 8090)).event_handler
+    device = await UpnpFactory(requester).async_create_device("http://dlna_dmr:1234/device.xml")
+    service = device.service("urn:schemas-upnp-org:service:RenderingControl:1")
+    service.on_event = Mock()
+    await event_handler.async_subscribe(service)
+
+    body = (
+        '<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">'
+        f"<e:property><SV1>{value}</SV1></e:property><e:property><Volume>60</Volume></e:property>"
+        "</e:propertyset>"
+    )
+    request = HttpRequest("NOTIFY", "http://192.168.1.2:8090/notify", NOTIFY_HEADERS, body)
+    assert await event_handler.handle_notify(request) == HTTPStatus.OK
+
+    assert service.state_variable("SV1").value_unchecked is UpnpStateVariable.UPNP_VALUE_ERROR
+    assert service.state_variable("Volume").value == 60
+    service.on_event.assert_called_once()
+
+
+@pytest.mark.parametrize("body", ["", "not xml", '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>'])
+@pytest.mark.parametrize("backlog", [False, True])
+async def test_on_notify_invalid_xml(body: str, backlog: bool) -> None:
+    """An event which cannot be parsed is a bad request, and does not fail the subscription if it came early."""
+    requester = UpnpTestRequester(RESPONSE_MAP)
+    event_handler = UpnpTestNotifyServer(requester=requester, source=("192.168.1.2", 8090)).event_handler
+    device = await UpnpFactory(requester).async_create_device("http://dlna_dmr:1234/device.xml")
+    service = device.service("urn:schemas-upnp-org:service:RenderingControl:1")
+    service.on_event = Mock()
+    request = HttpRequest("NOTIFY", "http://192.168.1.2:8090/notify", NOTIFY_HEADERS, body)
+
+    if backlog:
+        assert await event_handler.handle_notify(request) == HTTPStatus.OK
+    sid, _ = await event_handler.async_subscribe(service)
+    assert sid == "uuid:dummy"
+    if not backlog:
+        assert await event_handler.handle_notify(request) == HTTPStatus.BAD_REQUEST
+    service.on_event.assert_not_called()
 
 
 @pytest.mark.asyncio

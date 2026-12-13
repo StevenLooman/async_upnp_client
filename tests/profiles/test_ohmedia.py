@@ -8,6 +8,7 @@ import os
 from collections import deque
 from copy import copy, deepcopy
 from typing import Mapping, MutableMapping, cast
+from unittest.mock import PropertyMock, patch
 
 import pytest
 from multidict import CIMultiDict
@@ -1176,3 +1177,19 @@ def test_id_list_to_string() -> None:
 
 
 # endregion
+
+
+async def test_forbidden_product_source_xml() -> None:
+    """A source XML with an entity declaration is handled like any other invalid XML."""
+    device = await UpnpFactory(UpnpTestRequester(RESPONSE_MAP)).async_create_device("http://ohmedia:1234/device.xml")
+    profile = OhmDevice(device, event_handler=None)
+    source_xml = '<!DOCTYPE a [<!ENTITY b "c">]><SourceList>&b;</SourceList>'
+
+    with (
+        patch.object(OhmDevice, "has_transport_state", new_callable=PropertyMock, return_value=False),
+        patch.object(OhmDevice, "product_source_xml", new_callable=PropertyMock, return_value=source_xml),
+        patch.object(profile, "async_product_source_xml", return_value={"Value": source_xml}),
+    ):
+        assert profile.transport_state is None
+        assert profile.has_source_type(ProductSourceType.RADIO) is None
+        assert await profile.async_visible_sources() == []

@@ -1138,3 +1138,20 @@ async def test_transport_commands_use_transport_action_timeout() -> None:
     profile.transport_action_timeout = None
     await profile.async_play()
     assert requester.last_request("Play").timeout is None
+
+
+async def test_media_times_too_large() -> None:
+    """A media position or duration which is too large is unknown."""
+    device = await UpnpFactory(UpnpTestRequester(RESPONSE_MAP)).async_create_device("http://dlna_dmr:1234/device.xml")
+    profile = DmrDevice(device, event_handler=None)
+    service = device.service("urn:schemas-upnp-org:service:AVTransport:1")
+    for name in ("RelativeTimePosition", "CurrentTrackDuration"):
+        service.state_variable(name).upnp_value = "123456789012345:00:00"
+
+    assert profile.media_position is None
+    assert profile.media_duration is None
+
+
+def test_parse_last_change_event_forbidden_xml() -> None:
+    """A LastChange with an entity declaration has no changes."""
+    assert not _parse_last_change_event('<!DOCTYPE a [<!ENTITY b "c">]><Event>&b;</Event>')

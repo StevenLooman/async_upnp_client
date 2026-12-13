@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any, Mapping, Sequence
 
 import defusedxml.ElementTree as DET
+from defusedxml.common import DefusedXmlException
 
 from async_upnp_client.exceptions import UpnpError
 from async_upnp_client.profiles.profile import UpnpProfileDevice
@@ -1791,8 +1792,8 @@ class OhmDevice(UpnpProfileDevice):
                     active_source_type = source_xml[active_index].find("Type")
                     if active_source_type is not None:
                         active_source_type = active_source_type.text
-            except DET.ParseError as error:
-                _LOGGER.error("Value is not valid XML - %s", error.msg)
+            except (DET.ParseError, DefusedXmlException) as error:
+                _LOGGER.error("Value is not valid XML - %s", error)
 
         match active_source_type:
             case ProductSourceType.PLAYLIST:
@@ -2001,8 +2002,8 @@ class OhmDevice(UpnpProfileDevice):
                                 "SystemName": source_xml.findtext("SystemName"),
                             }
                         )
-            except DET.ParseError as error:
-                _LOGGER.error("Value is not valid XML - %s", error.msg)
+            except (DET.ParseError, DefusedXmlException) as error:
+                _LOGGER.error("Value is not valid XML - %s", error)
 
         return sources
 
@@ -2077,8 +2078,8 @@ class OhmDevice(UpnpProfileDevice):
             try:
                 parsed_xml = DET.fromstring(str(self.product_source_xml))
                 return len(parsed_xml.findall(f'.//Source[Type="{product_source_type}"]')) > 0
-            except DET.ParseError as error:
-                _LOGGER.error("source_xml is not valid XML - %s", error.msg)
+            except (DET.ParseError, DefusedXmlException) as error:
+                _LOGGER.error("source_xml is not valid XML - %s", error)
         else:
             _LOGGER.warning("source_xml is not populated")
 

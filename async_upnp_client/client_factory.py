@@ -202,7 +202,7 @@ class UpnpFactory:
 
         try:
             scpd_el = await self._async_get_service_spec(scpd_url)
-        except UpnpXmlParseError as err:
+        except (UpnpXmlParseError, UpnpXmlContentError) as err:
             if not self._non_strict:
                 raise
             _LOGGER.debug("Ignoring bad XML document from URL %s: %s", scpd_url, err)
@@ -491,3 +491,7 @@ class UpnpFactory:
         except ET.ParseError as err:
             _LOGGER.debug("Unable to parse XML: %s\nXML:\n%s", err, description)
             raise UpnpXmlParseError(err) from err
+        except ValueError as err:
+            # ValueError covers defusedxml's forbidden-construct errors.
+            _LOGGER.debug("Refused to parse XML: %s\nXML:\n%s", err, description)
+            raise UpnpXmlContentError(message=f"Refused to parse XML: {err}") from err

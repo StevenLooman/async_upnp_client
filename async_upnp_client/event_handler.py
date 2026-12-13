@@ -9,6 +9,7 @@ from http import HTTPStatus
 from ipaddress import ip_address
 from typing import Callable, Type
 from urllib.parse import urlparse
+from xml.etree import ElementTree as ET
 
 import defusedxml.ElementTree as DET
 
@@ -151,7 +152,12 @@ class UpnpEventHandler:
 
         # decode event and send updates to service
         changes = {}
-        el_root = DET.fromstring(http_request.body)
+        try:
+            el_root = DET.fromstring(http_request.body)
+        except (ET.ParseError, ValueError) as err:
+            # ValueError covers defusedxml's forbidden-construct errors.
+            _LOGGER.debug("Unable to parse event for SID: %s, error: %s\nXML:\n%s", sid, err, http_request.body)
+            return HTTPStatus.BAD_REQUEST
         for el_property in el_root.findall("./event:property", NS):
             for el_state_var in el_property:
                 name = el_state_var.tag

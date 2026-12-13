@@ -1070,3 +1070,52 @@ class TestServiceUrlSsrf:
 
         with pytest.raises(UpnpError):
             await factory.async_create_device(device_url)
+
+
+ENTITY_XML = '<!DOCTYPE a [<!ENTITY b "c">]><a>&b;</a>'
+
+
+class TestForbiddenXml:
+    """Tests for XML which defusedxml refuses to parse, such as entity declarations."""
+
+    @pytest.mark.parametrize("non_strict", [False, True])
+    async def test_device_description(self, non_strict: bool) -> None:
+        """A forbidden device description is a UpnpXmlContentError."""
+        requester = UpnpTestRequester(RESPONSE_MAP)
+        requester.response_map[("GET", "http://dlna_dmr:1234/device.xml")] = HttpResponse(200, {}, ENTITY_XML)
+        with pytest.raises(UpnpXmlContentError):
+            await UpnpFactory(requester, non_strict=non_strict).async_create_device("http://dlna_dmr:1234/device.xml")
+
+    async def test_service_description(self) -> None:
+        """A forbidden service description is an error when strict, else the service is empty."""
+        requester = UpnpTestRequester(RESPONSE_MAP)
+        scpd_key = ("GET", "http://dlna_dmr:1234/RenderingControl_1.xml")
+        requester.response_map[scpd_key] = HttpResponse(200, {}, ENTITY_XML)
+        with pytest.raises(UpnpXmlContentError):
+            await UpnpFactory(requester).async_create_device("http://dlna_dmr:1234/device.xml")
+
+        device = await UpnpFactory(requester, non_strict=True).async_create_device("http://dlna_dmr:1234/device.xml")
+        assert not device.service("urn:schemas-upnp-org:service:RenderingControl:1").actions
+
+    @pytest.mark.parametrize("non_strict", [False, True])
+    @pytest.mark.parametrize(
+        ("status", "body", "expected"),
+        [
+            (200, ENTITY_XML, UpnpXmlContentError),
+            # Not well-formed due to the unbound prefix, which is retried without namespaces if non-strict.
+            (200, "<x:a/>", UpnpError),
+            (500, ENTITY_XML, UpnpResponseError),
+        ],
+    )
+    async def test_action_response(self, status: int, body: str, expected: type[UpnpError], non_strict: bool) -> None:
+        """A forbidden action response is a UpnpError."""
+        requester = UpnpTestRequester(RESPONSE_MAP)
+        device = await UpnpFactory(requester, non_strict=non_strict).async_create_device(
+            "http://dlna_dmr:1234/device.xml"
+        )
+        requester.response_map[("POST", "http://dlna_dmr:1234/upnp/control/RenderingControl1")] = HttpResponse(
+            status, {}, body
+        )
+        action = device.service("urn:schemas-upnp-org:service:RenderingControl:1").action("GetVolume")
+        with pytest.raises(expected):
+            await action.async_call(InstanceID=0, Channel="Master")
