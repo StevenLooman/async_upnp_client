@@ -152,6 +152,8 @@ class HttpRequest:
     headers: Mapping[str, str]
     body: str | None
     timeout: float | None = None  # per-request timeout in seconds, overrides the requester default
+    # Follow HTTP redirects of the response. A requester which never follows redirects may ignore it.
+    allow_redirects: bool = True
 
 
 # UPnP Device Architecture 1.1, section 3.2.2 "Action Response": "The service MUST complete invoking

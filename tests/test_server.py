@@ -3,11 +3,10 @@
 import asyncio
 import socket
 import xml.etree.ElementTree as ET
-from contextlib import asynccontextmanager, suppress
+from contextlib import suppress
 from typing import (
     Any,
     AsyncGenerator,
-    AsyncIterator,
     Awaitable,
     Callable,
     NamedTuple,
@@ -22,7 +21,6 @@ from aiohttp.test_utils import TestClient
 from aiohttp.web import Application, Request
 from pytest_aiohttp.plugin import AiohttpClient
 
-import async_upnp_client.aiohttp
 import async_upnp_client.server
 from async_upnp_client.client import UpnpStateVariable
 from async_upnp_client.const import DeviceInfo, ServiceInfo
@@ -30,6 +28,7 @@ from async_upnp_client.server import (
     UpnpServer,
     UpnpServerDevice,
     UpnpServerService,
+    _get_delivery_url,
     callable_action,
     create_event_var,
     create_state_var,
@@ -145,7 +144,8 @@ class Callback:
         self.callback: Callable[[aiohttp.web.Request], Awaitable[aiohttp.web.Response]] | None = None
         self.session: TestClient[Request, Application] | None = None
         self.app = aiohttp.web.Application()
-        self.app.router.add_route("NOTIFY", "/{tail:.*}", self.handler)
+        self.requests: list[tuple[str, str]] = []
+        self.app.router.add_route("*", "/{tail:.*}", self.handler)
 
     async def start(self, aiohttp_client: AiohttpClient) -> None:
         """Generate session."""
@@ -155,17 +155,17 @@ class Callback:
         """Assign callback."""
         self.callback = callback
 
+    def url(self, path: str) -> str:
+        """Get the absolute URL of path on the callback server."""
+        assert self.session
+        return str(self.session.make_url(path))
+
     async def handler(self, request: aiohttp.web.Request) -> aiohttp.web.Response:
         """Handle callback."""
+        self.requests.append((request.method, request.path))
         if self.callback:
             return await self.callback(request)  # pylint: disable=not-callable
         return aiohttp.web.Response(status=200)
-
-    @asynccontextmanager
-    async def ClientSession(self) -> AsyncIterator:  # pylint: disable=invalid-name
-        """Test session."""
-        if self.session:
-            yield self.session
 
 
 class UpnpServerTuple(NamedTuple):
@@ -207,7 +207,6 @@ async def upnp_server(monkeypatch: Any, aiohttp_client: AiohttpClient) -> AsyncG
     monkeypatch.setattr(async_upnp_client.server, "AppRunner", AppRunnerMock)
     monkeypatch.setattr(async_upnp_client.server, "TCPSite", TCPSiteMock)
     monkeypatch.setattr(async_upnp_client.server, "get_ssdp_socket", get_ssdp_socket_mock)
-    monkeypatch.setattr(async_upnp_client.aiohttp, "ClientSession", callback.ClientSession)
     server = UpnpServer(ServerDeviceTest, ("127.0.0.1", 0), http_port=80, boot_id=1, config_id=1)
     await server.async_start()
 
@@ -218,6 +217,26 @@ async def upnp_server(monkeypatch: Any, aiohttp_client: AiohttpClient) -> AsyncG
     # await server.async_stop()
     for sock in ssdp_sockets:
         sock.close()
+
+
+def _test_service(upnp_server: UpnpServerTuple) -> ServerServiceTest:
+    """Get the service of the test device."""
+    # pylint: disable=redefined-outer-name
+    server_device = upnp_server.server._device  # pylint: disable=protected-access
+    assert server_device
+    return cast(
+        ServerServiceTest,
+        server_device.service("urn:schemas-upnp-org:service:TestServerService:1"),
+    )
+
+
+async def _wait_for_subscriber(upnp_server: UpnpServerTuple, sid: str) -> None:
+    """Wait until the subscriber is stored, which is after its initial event was sent."""
+    # pylint: disable=redefined-outer-name
+    service = _test_service(upnp_server)
+    async with asyncio.timeout(2):
+        while not service.get_subscriber(sid):
+            await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
@@ -278,7 +297,7 @@ async def test_subscribe(upnp_server: UpnpServerTuple) -> None:
     response = await http_client.request(
         "SUBSCRIBE",
         "/upnp/event/TestServerService",
-        headers={"CALLBACK": "</foo/bar>", "NT": "upnp:event", "TIMEOUT": "Second-30"},
+        headers={"CALLBACK": f"<{callback.url('/foo/bar')}>", "NT": "upnp:event", "TIMEOUT": "Second-30"},
     )
     assert response.status == 200
     data = await response.text()
@@ -309,16 +328,18 @@ async def test_subscribe_renewal_unknown_sid_is_412(upnp_server: UpnpServerTuple
     """
     # pylint: disable=redefined-outer-name
     http_client = upnp_server.http_client
+    callback = upnp_server.callback
 
     # Positive control: a renewal of a live subscription is 200.
     response = await http_client.request(
         "SUBSCRIBE",
         "/upnp/event/TestServerService",
-        headers={"CALLBACK": "</foo/bar>", "NT": "upnp:event", "TIMEOUT": "Second-30"},
+        headers={"CALLBACK": f"<{callback.url('/foo/bar')}>", "NT": "upnp:event", "TIMEOUT": "Second-30"},
     )
     assert response.status == 200
     sid = response.headers.get("SID")
     assert sid
+    await _wait_for_subscriber(upnp_server, sid)
     response = await http_client.request(
         "SUBSCRIBE",
         "/upnp/event/TestServerService",
@@ -341,6 +362,149 @@ async def test_subscribe_renewal_unknown_sid_is_412(upnp_server: UpnpServerTuple
         headers={"NT": "upnp:event", "TIMEOUT": "Second-30"},
     )
     assert response.status == 412
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "callback_header",
+    [
+        "<http://127.0.0.2:{port}/foo/bar>",  # Another host than the subscriber.
+        "<http://localhost:{port}/foo/bar>",  # A DNS name, even one for the subscriber.
+        "<http://127.0.0.1%.localhost:{port}/foo/bar>",  # A DNS name starting with the subscriber's address.
+        "<https://127.0.0.1:{port}/foo/bar>",  # Not http.
+        "</foo/bar>",  # Not absolute.
+        "http://127.0.0.1:{port}/foo/bar",  # Not enclosed in angle brackets.
+        "<>",
+        "<http://127.0.0.1:99999/foo/bar>",  # Invalid port.
+    ],
+)
+async def test_subscribe_refuses_callback(upnp_server: UpnpServerTuple, callback_header: str) -> None:
+    """A new subscription is refused unless its delivery URL is an http URL to the subscriber's IP address.
+
+    UDA 2.0: a delivery URL not on the same network segment as the event subscription URL shall not be
+    accepted (CallStranger, CVE-2020-12695). UDA 1.1 section 4.1.2: an invalid CALLBACK is 412.
+    """
+    # pylint: disable=redefined-outer-name, protected-access
+    http_client = upnp_server.http_client
+    callback = upnp_server.callback
+    assert callback.session
+    callback_header = callback_header.format(port=callback.session.port)
+
+    response = await http_client.request(
+        "SUBSCRIBE",
+        "/upnp/event/TestServerService",
+        headers={"CALLBACK": callback_header, "NT": "upnp:event", "TIMEOUT": "Second-30"},
+    )
+    assert response.status == 412
+    assert not response.headers.get("SID")
+
+    await asyncio.sleep(0.1)
+    assert not callback.requests
+    assert not _test_service(upnp_server)._subscribers
+
+
+@pytest.mark.asyncio
+async def test_subscribe_uses_first_acceptable_delivery_url(upnp_server: UpnpServerTuple) -> None:
+    """Of several delivery URLs in CALLBACK (UDA 1.1 section 4.1.2), the first acceptable one is used."""
+    # pylint: disable=redefined-outer-name
+    http_client = upnp_server.http_client
+    callback = upnp_server.callback
+    assert callback.session
+    port = callback.session.port
+
+    response = await http_client.request(
+        "SUBSCRIBE",
+        "/upnp/event/TestServerService",
+        headers={
+            "CALLBACK": f"<http://127.0.0.2:{port}/zeroth><{callback.url('/first')}><{callback.url('/second')}>",
+            "NT": "upnp:event",
+            "TIMEOUT": "Second-30",
+        },
+    )
+    assert response.status == 200
+    sid = response.headers.get("SID")
+    assert sid
+    await _wait_for_subscriber(upnp_server, sid)
+
+    assert callback.requests == [("NOTIFY", "/first")]
+    subscriber = _test_service(upnp_server).get_subscriber(sid)
+    assert subscriber
+    assert subscriber.url == callback.url("/first")
+
+
+@pytest.mark.asyncio
+async def test_subscribe_does_not_follow_redirect(upnp_server: UpnpServerTuple) -> None:
+    """An event NOTIFY does not follow a redirect, which could send it to another host."""
+    # pylint: disable=redefined-outer-name
+    http_client = upnp_server.http_client
+    callback = upnp_server.callback
+
+    async def on_callback(request: aiohttp.web.Request) -> aiohttp.web.Response:
+        if request.path == "/redirected":
+            return aiohttp.web.Response(status=200)
+        return aiohttp.web.Response(status=303, headers={"Location": callback.url("/redirected")})
+
+    callback.set_callback(on_callback)
+    response = await http_client.request(
+        "SUBSCRIBE",
+        "/upnp/event/TestServerService",
+        headers={"CALLBACK": f"<{callback.url('/foo/bar')}>", "NT": "upnp:event", "TIMEOUT": "Second-30"},
+    )
+    assert response.status == 200
+    sid = response.headers.get("SID")
+    assert sid
+    await _wait_for_subscriber(upnp_server, sid)
+
+    assert callback.requests == [("NOTIFY", "/foo/bar")]
+
+
+@pytest.mark.parametrize(
+    ("callback", "peername", "expected"),
+    [
+        ("<http://192.168.1.2:8000/cb>", ("192.168.1.2", 1234), "http://192.168.1.2:8000/cb"),
+        ("  <http://192.168.1.2/cb> ", ("192.168.1.2", 1234), "http://192.168.1.2/cb"),
+        ("<HTTP://192.168.1.2>", ("192.168.1.2", 1234), "http://192.168.1.2/"),
+        ("<http://192.168.1.2/cb?a=1#frag>", ("192.168.1.2", 1234), "http://192.168.1.2/cb?a=1"),
+        # IPv4-mapped IPv6, for the peer on a dual-stack socket or in the URL.
+        ("<http://192.168.1.2/cb>", ("::ffff:192.168.1.2", 1234, 0, 0), "http://192.168.1.2/cb"),
+        ("<http://[::ffff:192.168.1.2]/cb>", ("192.168.1.2", 1234), "http://192.168.1.2/cb"),
+        ("<http://[2001:DB8::0:2]:8000/cb>", ("2001:db8::2", 1234, 0, 0), "http://[2001:db8::2]:8000/cb"),
+        # IPv6 link-local: the scope of the connection is used, a zone in the URL is ignored.
+        ("<http://[fe80::1]/cb>", ("fe80::1", 1234, 0, 3), "http://[fe80::1%3]/cb"),
+        ("<http://[fe80::1%25eth0]/cb>", ("fe80::1", 1234, 0, 3), "http://[fe80::1%3]/cb"),
+        ("<http://[fe80::1%2]/cb>", ("fe80::1", 1234, 0, 3), "http://[fe80::1%3]/cb"),
+        ("<http://[fe80::1]/cb>", ("fe80::1", 1234, 0, 0), None),  # No scope, cannot be delivered.
+        ("<http://[fe80::2]/cb>", ("fe80::1", 1234, 0, 3), None),
+        # The first acceptable delivery URL is used.
+        (
+            "<http://192.168.1.3/a><http://192.168.1.2/b><http://192.168.1.2/c>",
+            ("192.168.1.2", 1234),
+            "http://192.168.1.2/b",
+        ),
+        # Other hosts than the subscriber.
+        ("<http://192.168.1.3/cb>", ("192.168.1.2", 1234), None),
+        ("<http://127.0.0.1/cb>", ("192.168.1.2", 1234), None),
+        ("<http://169.254.169.254/latest/meta-data>", ("192.168.1.2", 1234), None),
+        ("<http://192.168.1.2:80@127.0.0.1/cb>", ("192.168.1.2", 1234), None),
+        # DNS names, including ones starting with the subscriber's address.
+        ("<http://192.168.1.2.nip.io/cb>", ("192.168.1.2", 1234), None),
+        ("<http://192.168.1.2%.evil.example/cb>", ("192.168.1.2", 1234), None),
+        ("<http://192.168.1.2%2eevil.example/cb>", ("192.168.1.2", 1234), None),
+        ("<http://[::ffff:192.168.1.2%.evil.example]/cb>", ("192.168.1.2", 1234), None),
+        ("<http://0x7f.1/cb>", ("127.0.0.1", 1234), None),  # Not an IP literal Python accepts.
+        # Not an acceptable URL or CALLBACK header.
+        ("<http://user@192.168.1.2/cb>", ("192.168.1.2", 1234), None),
+        ("<https://192.168.1.2/cb>", ("192.168.1.2", 1234), None),
+        ("<file:///etc/passwd>", ("192.168.1.2", 1234), None),
+        ("<http://192.168.1.2:99999/cb>", ("192.168.1.2", 1234), None),
+        ("http://192.168.1.2/cb", ("192.168.1.2", 1234), None),
+        ("<http://192.168.1.2/cb> junk", ("192.168.1.2", 1234), None),
+        ("<http://192.168.1.2/cb>", None, None),  # No peer, e.g. a closed transport.
+    ],
+)
+def test_get_delivery_url(callback: str, peername: Any, expected: str | None) -> None:
+    """Test which delivery URLs are accepted from which peer, and how they are rebuilt."""
+    assert _get_delivery_url(callback, peername) == expected
 
 
 def test_send_search_response_ok(upnp_server: UpnpServerTuple) -> None:

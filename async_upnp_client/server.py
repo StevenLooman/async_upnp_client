@@ -4,6 +4,7 @@
 
 import asyncio
 import logging
+import re
 import socket
 import sys
 import time
@@ -11,6 +12,7 @@ import xml.etree.ElementTree as ET
 from asyncio.transports import DatagramTransport
 from datetime import UTC, datetime, timedelta
 from functools import partial, wraps
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from itertools import cycle
 from random import randrange
 from time import mktime
@@ -92,6 +94,74 @@ _LOGGER_TRAFFIC_UPNP = logging.getLogger("async_upnp_client.traffic.upnp")
 
 # Hack: Bend INFO to DEBUG.
 _LOGGER_TRAFFIC_UPNP.info = _LOGGER_TRAFFIC_UPNP.debug  # type: ignore
+
+# UDA 1.1 section 4.1.2: CALLBACK holds one or more delivery URLs, each enclosed in angle brackets.
+_CALLBACK_RE = re.compile(r"(?:\s*<[^<>]*>)+\s*")
+_CALLBACK_URL_RE = re.compile(r"<([^<>]*)>")
+
+
+def _unmapped(ip_addr: IPv4Address | IPv6Address) -> IPv4Address | IPv6Address:
+    """Unwrap an IPv4-mapped IPv6 address to its IPv4 address."""
+    return getattr(ip_addr, "ipv4_mapped", None) or ip_addr
+
+
+def _get_delivery_url(callback: str, peername: Any) -> str | None:
+    """Get the delivery URL from the CALLBACK header of a SUBSCRIBE request, if one is acceptable.
+
+    UDA 2.0 says "The subscription request containing a delivery URL not on the same network segment as
+    the fully qualified event subscription URL shall not be accepted.", which protects against the use of
+    a device to send requests to other hosts (CallStranger, CVE-2020-12695). The server does not know its
+    network segment, so it applies a stricter rule: a delivery URL must be an http URL, without user info,
+    whose host is an IP address literal equal to the address of the peer of the connection. A URL with a
+    DNS name is refused. The first acceptable delivery URL is used.
+
+    The URL is not used as given, but built from the parsed address, port, path and query, so that the
+    host which is checked is the host the event is sent to. A zone in the URL is ignored: an IPv6
+    link-local address gets the scope of the connection, as the event can only be delivered on that link.
+
+    The check relies on the peer address being the subscriber. Behind a reverse proxy or NAT the peer is
+    the proxy or gateway instead, and the check protects that host rather than the subscriber.
+    """
+    if not _CALLBACK_RE.fullmatch(callback) or not peername:
+        return None
+
+    try:
+        peer_ip = _unmapped(ip_address(peername[0]))
+    except ValueError:
+        return None
+    peer_scope_id = peername[3] if len(peername) > 3 else 0
+
+    for delivery_url in _CALLBACK_URL_RE.findall(callback):
+        try:
+            parsed = urlparse(delivery_url)
+            port = parsed.port  # Raises ValueError on an invalid port.
+            host, zone_separator, _ = (parsed.hostname or "").partition("%")
+            ip_addr = _unmapped(ip_address(host))
+        except ValueError:
+            continue
+
+        if (
+            parsed.scheme != "http"
+            or parsed.username is not None
+            or ip_addr != peer_ip
+            or (zone_separator and ip_addr.version != 6)
+        ):
+            continue
+
+        if ip_addr.version == 4:
+            netloc = str(ip_addr)
+        elif ip_addr.is_link_local:
+            if not peer_scope_id:
+                continue
+            netloc = f"[{ip_addr}%{peer_scope_id}]"
+        else:
+            netloc = f"[{ip_addr}]"
+        if port is not None:
+            netloc += f":{port}"
+        query = f"?{parsed.query}" if parsed.query else ""
+        return f"http://{netloc}{parsed.path or '/'}{query}"
+
+    return None
 
 
 class NopRequester(UpnpRequester):  # pylint: disable=too-few-public-methods
@@ -387,7 +457,9 @@ class UpnpServerService(UpnpService):
             hdr = headers.copy()
             hdr["SID"] = sub.uuid
             hdr["SEQ"] = str(sub.get_next_seq())
-            tasks.append(self.requester.async_http_request(HttpRequest("NOTIFY", sub.url, headers=hdr, body=message)))
+            # Do not follow redirects: they would send the request to a host other than the subscriber.
+            request = HttpRequest("NOTIFY", sub.url, headers=hdr, body=message, allow_redirects=False)
+            tasks.append(self.requester.async_http_request(request))
         await asyncio.gather(*tasks)
 
 
@@ -1146,12 +1218,13 @@ async def subscribe_handler(service: UpnpServerService, request: Request) -> Res
         subscriber = service.get_subscriber(sid)
         if subscriber:
             subscriber.timeout = timeout_val
-    else:
-        if callback_url:
-            # callback url is specified as <http://...>
-            # remove the outside <>
-            callback_url = callback_url[1:-1]
-            subscriber = EventSubscriber(callback_url, timeout_val)
+    elif callback_url:
+        peername = request.transport.get_extra_info("peername") if request.transport else None
+        delivery_url = _get_delivery_url(callback_url, peername)
+        if delivery_url:
+            subscriber = EventSubscriber(delivery_url, timeout_val)
+        else:
+            _LOGGER.debug("Refusing SUBSCRIBE from %s with CALLBACK %s", peername, callback_url)
 
     if not subscriber:
         # UDA 1.1 section 4.1.2: an unknown or expired SID, or a new

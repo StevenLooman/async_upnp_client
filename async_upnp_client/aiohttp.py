@@ -98,6 +98,7 @@ class AiohttpRequester(UpnpRequester):
                     headers=req_headers,
                     data=http_request.body,
                     timeout=self._timeout_for(http_request),
+                    allow_redirects=http_request.allow_redirects,
                 ) as response:
                     status = response.status
                     resp_headers: Mapping = response.headers or {}
@@ -226,6 +227,7 @@ class AiohttpSessionRequester(UpnpRequester):
                 headers=req_headers,
                 data=http_request.body,
                 timeout=self._timeout_for(http_request),
+                allow_redirects=http_request.allow_redirects,
             ) as response:
                 status = response.status
                 resp_headers: Mapping = response.headers or {}
