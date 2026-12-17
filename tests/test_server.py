@@ -12,7 +12,7 @@ from typing import (
     NamedTuple,
     cast,
 )
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import aiohttp
 import pytest
@@ -647,3 +647,43 @@ def test_send_search_response_with_mx_is_sent_once(upnp_server: UpnpServerTuple,
     callback, args = scheduled[0]
     callback(*args)
     assert response_transport.sendto.call_count == 1
+
+
+class RateLimitedServiceTest(UpnpServerService):
+    """Test Service with a rate limited eventable state variable."""
+
+    SERVICE_DEFINITION = ServiceInfo(
+        service_id="urn:upnp-org:serviceId:RateLimitedService",
+        service_type="urn:schemas-upnp-org:service:RateLimitedService:1",
+        control_url="/upnp/control/RateLimitedService",
+        event_sub_url="/upnp/event/RateLimitedService",
+        scpd_url="/RateLimitedService.xml",
+        xml=ET.Element("server_service"),
+    )
+
+    STATE_VARIABLE_DEFINITIONS = {
+        "RateLimitedVariable_ui4": create_event_var("ui4", max_rate=0.2),
+    }
+
+
+async def test_rate_limited_event_is_sent_later() -> None:
+    """Test a change within max_rate of the last event is sent once max_rate has passed."""
+    service = RateLimitedServiceTest(Mock())
+    state_var = service.state_variable("RateLimitedVariable_ui4")
+
+    with patch.object(service, "async_send_events") as async_send_events:
+        state_var.value = 1
+        await asyncio.sleep(0.05)
+        assert async_send_events.await_count == 1
+
+        # Within max_rate of the last event: deferred.
+        state_var.value = 2
+        await asyncio.sleep(0.05)
+        assert async_send_events.await_count == 1
+        await asyncio.sleep(0.3)
+        assert async_send_events.await_count == 2
+
+        # Once the deferred event has been sent, later changes are evented again.
+        state_var.value = 3
+        await asyncio.sleep(0.5)
+        assert async_send_events.await_count == 3
