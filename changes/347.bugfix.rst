@@ -1,0 +1,1 @@
+Send the event of an eventable state variable of ``UpnpServer`` that changes within ``max_rate`` of its previous event once ``max_rate`` has passed. Before, that event was never sent, and later changes of the variable were not evented either.
