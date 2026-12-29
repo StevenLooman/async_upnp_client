@@ -1152,6 +1152,18 @@ async def test_media_times_too_large() -> None:
     assert profile.media_duration is None
 
 
+@pytest.mark.parametrize("volume, expected", [(0.29, 29), (0.57, 57), (0.58, 58), (0.5, 50), (1.0, 100)])
+async def test_set_volume_level_rounds(volume: float, expected: int) -> None:
+    """A volume level is rounded to the nearest device step, not truncated."""
+    requester = UpnpRecordingTestRequester(RESPONSE_MAP, empty_responses=("SetVolume",))
+    device = await UpnpFactory(requester).async_create_device("http://dlna_dmr:1234/device.xml")
+    profile = DmrDevice(device, event_handler=None)
+
+    await profile.async_set_volume_level(volume)
+
+    assert f"<DesiredVolume>{expected}</DesiredVolume>" in (requester.last_request("SetVolume").body or "")
+
+
 def test_parse_last_change_event_forbidden_xml() -> None:
     """A LastChange with an entity declaration has no changes."""
     assert not _parse_last_change_event('<!DOCTYPE a [<!ENTITY b "c">]><Event>&b;</Event>')
