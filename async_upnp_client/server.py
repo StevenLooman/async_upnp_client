@@ -263,6 +263,7 @@ class UpnpEventableStateVariable(UpnpStateVariable):
         assert self._updated_at
         next_update = self._last_sent + timedelta(seconds=self.max_rate)
         if self._updated_at >= next_update:
+            self._last_sent = datetime.now(UTC)
             asyncio.create_task(self.trigger_event())
         else:
             loop = asyncio.get_running_loop()
@@ -272,7 +273,14 @@ class UpnpEventableStateVariable(UpnpStateVariable):
     def _trigger_defered_event(self) -> None:
         """Send the event which was deferred to respect max_rate."""
         self._defered_event = None
+        self._last_sent = datetime.now(UTC)
         asyncio.create_task(self.trigger_event())
+
+    def cancel_defered_event(self) -> None:
+        """Cancel the deferred event, if any."""
+        if self._defered_event:
+            self._defered_event.cancel()
+            self._defered_event = None
 
     async def trigger_event(self) -> None:
         """Update any waiting subscribers."""
@@ -1427,6 +1435,16 @@ class UpnpServer:
         """Stop server."""
         await self._async_stop_ssdp()
         await self._async_stop_http_server()
+        self._cancel_defered_events()
+
+    def _cancel_defered_events(self) -> None:
+        """Cancel deferred state variable events, so nothing is sent after stopping."""
+        if not self._device:
+            return
+        for service in self._device.all_services:
+            for state_var in service.state_variables.values():
+                if isinstance(state_var, UpnpEventableStateVariable):
+                    state_var.cancel_defered_event()
 
     async def _async_stop_ssdp(self) -> None:
         """Stop SSDP handling."""

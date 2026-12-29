@@ -687,3 +687,43 @@ async def test_rate_limited_event_is_sent_later() -> None:
         state_var.value = 3
         await asyncio.sleep(0.5)
         assert async_send_events.await_count == 3
+
+
+async def test_rate_limited_changes_without_await_are_sent_once() -> None:
+    """Test two changes without an await in between send one event, and the second is deferred."""
+    service = RateLimitedServiceTest(Mock())
+    state_var = service.state_variable("RateLimitedVariable_ui4")
+
+    with patch.object(service, "async_send_events") as async_send_events:
+        state_var.value = 1
+        state_var.value = 2
+        await asyncio.sleep(0.05)
+        assert async_send_events.await_count == 1
+        await asyncio.sleep(0.3)
+        assert async_send_events.await_count == 2
+
+
+class RateLimitedDeviceTest(UpnpServerDevice):
+    """Test device with a rate limited service."""
+
+    DEVICE_DEFINITION = ServerDeviceTest.DEVICE_DEFINITION
+    EMBEDDED_DEVICES = []
+    SERVICES = [RateLimitedServiceTest]
+
+
+async def test_deferred_event_is_cancelled_on_stop() -> None:
+    """Test a deferred event is not sent after the server has stopped."""
+    server = UpnpServer(RateLimitedDeviceTest, ("127.0.0.1", 0), http_port=80, boot_id=1, config_id=1)
+    server._create_device()  # pylint: disable=protected-access
+    device = server._device  # pylint: disable=protected-access
+    assert device
+    service = cast(RateLimitedServiceTest, device.all_services[0])
+    state_var = service.state_variable("RateLimitedVariable_ui4")
+
+    with patch.object(service, "async_send_events") as async_send_events:
+        state_var.value = 1
+        await asyncio.sleep(0.05)
+        state_var.value = 2  # Deferred.
+        await server.async_stop()
+        await asyncio.sleep(0.3)
+        assert async_send_events.await_count == 1
