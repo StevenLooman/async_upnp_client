@@ -477,7 +477,7 @@ class DmrDevice(ConnectionManagerMixin, UpnpProfileDevice):
 
         min_ = state_variable.min_value or 0
         max_ = state_variable.max_value or 100
-        desired_level = int(min_ + level * (max_ - min_))
+        desired_level = round(min_ + level * (max_ - min_))
 
         args = kwargs.copy()
         args[arg_name] = desired_level
