@@ -1,0 +1,1 @@
+Use `towncrier check` in `pr_towncrier.yml` workflow to support multiple news entries per PR.
