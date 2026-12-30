@@ -1,3 +1,35 @@
+async_upnp_client 0.49.3 (2026-12-30)
+=====================================
+
+Bugfixes
+--------
+
+- **Limit the backlog of events for unknown subscriptions (GHSA-rj4f-6hm8-265v, CWE-770)**
+
+  ``UpnpEventHandler`` kept every NOTIFY with an unknown ``SID`` in a backlog, in case it was the initial event of a subscription whose SUBSCRIBE response had not arrived yet. The backlog had no limit and was never cleared, so anyone who could reach the notify server could exhaust the memory of the process by sending NOTIFYs with distinct SIDs.
+
+  An event with an unknown ``SID`` is now only kept while a SUBSCRIBE, or the renewal of one, is pending. The backlog holds at most ``BACKLOG_MAX_ENTRIES`` (32) events with together at most ``BACKLOG_MAX_SIZE`` (about 4 million) characters of body, dropping the oldest first. It is cleared once no SUBSCRIBE is pending and by ``async_unsubscribe_all()``. Only the body is kept, so ``on_pre_notify`` is no longer called a second time when the event is replayed. An error raised by ``on_event`` for such an event is logged, and no longer makes ``async_subscribe()`` fail.
+
+  Any other NOTIFY with an unknown ``SID``, and any with an empty one, is answered with 412 Precondition Failed instead of 200 (UDA 1.1 section 4.3.2, table 4-7). Some devices cancel a subscription on this response, which is only given for subscriptions the event handler does not have.
+
+  ``AiohttpNotifyServer`` now refuses a NOTIFY with a body larger than ``NOTIFY_MAX_BODY_SIZE`` (256 KiB) with 413, and one with more than ``NOTIFY_MAX_HEADERS`` (64) headers with 400. A NOTIFY whose body does not arrive within ``NOTIFY_BODY_TIMEOUT`` (30) seconds is answered with 408, and the connection is closed. Bodies are no longer decompressed, as older versions of aiohttp do so without a limit. A body which cannot be decoded is answered with 400, instead of 500. (ghsa-rj4f-6hm8-265v)
+- **Only accept locations with an ASCII host (GHSA-vpx9-qfx7-2gm6, CWE-918)**
+
+  ``is_valid_location()`` accepted hosts such as ``127。0。0。1``, ``169。254。169。254`` or ``１２７.0.0.1`` as DNS names, but aiohttp maps these to regular IP addresses. The description was then fetched from the loopback or link-local address. The zone of an IPv6 address was also decoded as if it were percent-encoded, so that addresses such as ``::1%01`` or ``::ffff:169.254.169.254%01`` passed as well.
+
+  The host of a location now has to consist of ASCII letters, digits, ``.``, ``-`` and ``_``, or be an IPv6 address with an optional zone, which is ignored in the check. RFC 3986 does not allow Unicode characters in a URL. Devices which advertise a location with an internationalised domain name have to use its ASCII form, such as ``xn--bcher-kva.lan`` for ``bücher.lan``; they are ignored otherwise.
+
+  IPv4-compatible IPv6 addresses such as ``::127.0.0.1`` and the names ``ip6-localhost`` and ``ip6-loopback`` are now rejected too. A location with a percent-encoded null character is rejected, instead of raising a ``ValueError``. (ghsa-vpx9-qfx7-2gm6)
+- Send the event of an eventable state variable of ``UpnpServer`` that changes within ``max_rate`` of its previous event once ``max_rate`` has passed. Before, that event was never sent, and later changes of the variable were not evented either. (#347)
+- Round the level sent by ``DmrDevice.async_set_volume_level()`` and the other RenderingControl level setters to the nearest device step. Before, it was truncated, so a volume of 0.29 was sent as 28 instead of 29. (#348)
+
+
+Misc
+----
+
+- #349
+
+
 async_upnp_client 0.49.2 (2026-12-13)
 =====================================
 

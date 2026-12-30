@@ -1,1 +1,0 @@
-Round the level sent by ``DmrDevice.async_set_volume_level()`` and the other RenderingControl level setters to the nearest device step. Before, it was truncated, so a volume of 0.29 was sent as 28 instead of 29.
