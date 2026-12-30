@@ -14,7 +14,11 @@ from aiohttp import (
     ClientResponseError,
     ClientSession,
     ClientTimeout,
+    StreamReader,
 )
+from aiohttp.abc import AbstractStreamWriter
+from aiohttp.http import RawRequestMessage
+from aiohttp.web_protocol import RequestHandler
 
 from async_upnp_client.client import UpnpRequester
 from async_upnp_client.const import (
@@ -34,6 +38,17 @@ from async_upnp_client.exceptions import (
 
 _LOGGER = logging.getLogger(__name__)
 _LOGGER_TRAFFIC_UPNP = logging.getLogger("async_upnp_client.traffic.upnp")
+
+# Largest body of a NOTIFY the notify server accepts, larger ones are answered with 413. Events are
+# usually a few kilobytes; the aiohttp default of 1 MiB lets anyone who can reach the server have it
+# read and store much more.
+NOTIFY_MAX_BODY_SIZE = 256 * 1024
+# Largest number of headers of a NOTIFY, more are answered with 400. UDA 1.1 section 4.3.2 defines fewer
+# than 10.
+NOTIFY_MAX_HEADERS = 64
+# Time in seconds to receive the body of a NOTIFY in, it is answered with 408 otherwise. UDA 1.1 section
+# 4.3.2 requires a response within 30 seconds.
+NOTIFY_BODY_TIMEOUT = 30.0
 
 
 def _fixed_host_header(url: str) -> dict[str, str]:
@@ -291,7 +306,14 @@ class AiohttpNotifyServer(UpnpNotifyServer):
 
     async def async_start_server(self) -> None:
         """Start the HTTP server."""
-        self._aiohttp_server = aiohttp.web.Server(self._handle_request)
+        # Do not decompress bodies: older versions of aiohttp do so without regard for client_max_size.
+        self._aiohttp_server = aiohttp.web.Server(
+            self._handle_request,
+            request_factory=self._make_request,
+            max_headers=NOTIFY_MAX_HEADERS,
+            auto_decompress=False,
+            lingering_time=1.0,  # Time to keep reading a body after responding, 10 seconds by default.
+        )
 
         try:
             self._server = await self._loop.create_server(self._aiohttp_server, self._source[0], self._source[1])
@@ -326,13 +348,43 @@ class AiohttpNotifyServer(UpnpNotifyServer):
             self._server.close()
             self._server = None
 
+    def _make_request(
+        self,
+        message: RawRequestMessage,
+        payload: StreamReader,
+        protocol: RequestHandler,
+        writer: AbstractStreamWriter,
+        task: "asyncio.Task[None]",
+    ) -> aiohttp.web.BaseRequest:
+        """Create a request, limiting the size of its body to NOTIFY_MAX_BODY_SIZE."""
+        return aiohttp.web.BaseRequest(
+            message, payload, protocol, writer, task, self._loop, client_max_size=NOTIFY_MAX_BODY_SIZE
+        )
+
     async def _handle_request(self, request: aiohttp.web.BaseRequest) -> aiohttp.web.Response:
         """Handle incoming requests."""
         _LOGGER.debug("Received request: %s", request)
         log_traffic = _LOGGER_TRAFFIC_UPNP.isEnabledFor(logging.DEBUG)
 
         headers = request.headers
-        body = await request.text()
+        if len(headers) > NOTIFY_MAX_HEADERS:
+            # Older versions of aiohttp do not enforce max_headers.
+            _LOGGER.debug("Too many headers: %s", len(headers))
+            return aiohttp.web.Response(status=400)
+
+        try:
+            async with asyncio.timeout(NOTIFY_BODY_TIMEOUT):
+                body = await request.text()
+        except TimeoutError:
+            _LOGGER.debug("Timeout receiving body")
+            response = aiohttp.web.Response(status=408)
+            response.force_close()
+            return response
+        except (UnicodeDecodeError, LookupError) as err:
+            # Not text, for example as it is compressed, or an unknown charset.
+            _LOGGER.debug("Unable to decode body: %s", err)
+            return aiohttp.web.Response(status=400)
+
         if log_traffic:
             _LOGGER_TRAFFIC_UPNP.debug(
                 "Incoming request:\nNOTIFY\n%s\n\n%s",

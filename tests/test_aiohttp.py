@@ -3,14 +3,18 @@
 # pylint: disable=protected-access
 
 import asyncio
+import gzip
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import aiohttp
 import pytest
 from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 
 from async_upnp_client.aiohttp import (
+    NOTIFY_MAX_BODY_SIZE,
+    NOTIFY_MAX_HEADERS,
     AiohttpNotifyServer,
     AiohttpRequester,
     AiohttpSessionRequester,
@@ -99,6 +103,60 @@ async def test_request_timeout_overrides_default(aiohttp_server: Any, requester_
         response = await requester.async_http_request(HttpRequest("POST", url, {}, None, timeout=2.0))
         assert response.status_code == 200
         assert response.body == "ok"
+
+
+async def test_notify_server_limits_request() -> None:
+    """The notify server refuses a NOTIFY which is too large, has too many headers or an unknown SID."""
+    server = AiohttpNotifyServer(UpnpTestRequester(RESPONSE_MAP), ("127.0.0.1", 0))
+    await server.async_start_server()
+    try:
+        url = f"http://127.0.0.1:{server.listen_port}/notify"
+        headers = {"NT": "upnp:event", "NTS": "upnp:propchange", "SID": "uuid:unknown"}
+        async with aiohttp.ClientSession() as session:
+            body = "x" * (NOTIFY_MAX_BODY_SIZE + 1)
+            async with session.request("NOTIFY", url, headers=headers, data=body) as response:
+                assert response.status == 413
+            many_headers = headers | {f"X-{i}": "x" for i in range(NOTIFY_MAX_HEADERS)}
+            async with session.request("NOTIFY", url, headers=many_headers, data="x") as response:
+                assert response.status == 400
+            async with session.request("NOTIFY", url, headers=headers, data="x") as response:
+                assert response.status == 412
+            # Not decompressed, thus not text.
+            gzip_headers = headers | {"Content-Encoding": "gzip"}
+            async with session.request("NOTIFY", url, headers=gzip_headers, data=gzip.compress(b"x")) as response:
+                assert response.status == 400
+            charset_headers = headers | {"Content-Type": "text/xml; charset=unknown"}
+            async with session.request("NOTIFY", url, headers=charset_headers, data="x") as response:
+                assert response.status == 400
+    finally:
+        await server.async_stop_server()
+
+
+async def test_notify_server_limits_headers_itself() -> None:
+    """The number of headers is also limited if aiohttp does not do so, as older versions."""
+    # pylint: disable=protected-access
+    server = AiohttpNotifyServer(UpnpTestRequester(RESPONSE_MAP), ("127.0.0.1", 0))
+    headers = {"NT": "upnp:event", "NTS": "upnp:propchange", "SID": "uuid:unknown"}
+    response = await server._handle_request(make_mocked_request("NOTIFY", "/notify", headers=headers))
+    assert response.status == 412
+
+    headers |= {f"X-{i}": "x" for i in range(NOTIFY_MAX_HEADERS)}
+    response = await server._handle_request(make_mocked_request("NOTIFY", "/notify", headers=headers))
+    assert response.status == 400
+
+
+async def test_notify_server_body_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The notify server closes the connection of a NOTIFY whose body does not arrive in time."""
+    monkeypatch.setattr("async_upnp_client.aiohttp.NOTIFY_BODY_TIMEOUT", 0.1)
+    server = AiohttpNotifyServer(UpnpTestRequester(RESPONSE_MAP), ("127.0.0.1", 0))
+    await server.async_start_server()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.listen_port)
+        writer.write(b"NOTIFY /notify HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nx")
+        assert (await asyncio.wait_for(reader.readline(), 5)).startswith(b"HTTP/1.1 408 ")
+        writer.close()
+    finally:
+        await server.async_stop_server()
 
 
 def test_timeout_for() -> None:

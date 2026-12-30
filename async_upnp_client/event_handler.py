@@ -4,10 +4,11 @@ import asyncio
 import logging
 import weakref
 from abc import ABC
+from contextlib import contextmanager
 from datetime import timedelta
 from http import HTTPStatus
 from ipaddress import ip_address
-from typing import Callable, Type
+from typing import Callable, Iterator, Type
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
@@ -24,6 +25,13 @@ from async_upnp_client.exceptions import (
 from async_upnp_client.utils import get_local_ip
 
 _LOGGER = logging.getLogger(__name__)
+
+# Some devices send the initial event before the response to the SUBSCRIBE, which carries the SID.
+# Such events are kept in a backlog until the SUBSCRIBE is done. Anyone who can reach the notify
+# server can send a NOTIFY, so the backlog is only kept while a SUBSCRIBE is pending, and limited.
+# Only the bodies are kept, BACKLOG_MAX_SIZE is their total size in characters.
+BACKLOG_MAX_ENTRIES = 32
+BACKLOG_MAX_SIZE = 4 * 1024 * 1024
 
 
 def default_on_pre_notify(request: HttpRequest) -> HttpRequest:
@@ -83,7 +91,8 @@ class UpnpEventHandler:
         self.on_pre_notify = on_pre_notify
 
         self._subscriptions: weakref.WeakValueDictionary[ServiceId, UpnpService] = weakref.WeakValueDictionary()
-        self._backlog: dict[ServiceId, HttpRequest] = {}
+        self._backlog: dict[ServiceId, str] = {}
+        self._subscribes_pending = 0
 
     @property
     def callback_url(self) -> str:
@@ -132,31 +141,37 @@ class UpnpEventHandler:
         if "NT" not in http_request.headers or "NTS" not in http_request.headers:
             return HTTPStatus.BAD_REQUEST
 
+        # UDA 1.1 section 4.3.2, table 4-7: 412 Precondition Failed for a wrong NT or NTS, a missing or empty SID,
+        # or a SID which does not correspond to a known, un-expired subscription.
         if (
             http_request.headers["NT"] != "upnp:event"
             or http_request.headers["NTS"] != "upnp:propchange"
-            or "SID" not in http_request.headers
+            or not http_request.headers.get("SID")
         ):
             return HTTPStatus.PRECONDITION_FAILED
 
         sid: ServiceId = http_request.headers["SID"]
         service = self.service_for_sid(sid)
 
-        # SID not known yet? store it in the backlog
-        # Some devices don't behave nicely and send events before the SUBSCRIBE call is done.
+        # SID not known yet? Store it in the backlog, if it can be the initial event of a pending SUBSCRIBE.
         if not service:
-            _LOGGER.debug("Storing NOTIFY in backlog for SID: %s", sid)
-            self._backlog[sid] = http_request
+            if not self._subscribes_pending:
+                _LOGGER.debug("Refusing NOTIFY for unknown SID: %s", sid)
+                return HTTPStatus.PRECONDITION_FAILED
 
+            self._add_to_backlog(sid, http_request.body or "")
             return HTTPStatus.OK
 
-        # decode event and send updates to service
+        return self._handle_event(service, sid, http_request.body or "")
+
+    def _handle_event(self, service: UpnpService, sid: ServiceId, body: str) -> HTTPStatus:
+        """Decode the body of a NOTIFY and send the updates to the service."""
         changes = {}
         try:
-            el_root = DET.fromstring(http_request.body)
+            el_root = DET.fromstring(body)
         except (ET.ParseError, ValueError) as err:
             # ValueError covers defusedxml's forbidden-construct errors.
-            _LOGGER.debug("Unable to parse event for SID: %s, error: %s\nXML:\n%s", sid, err, http_request.body)
+            _LOGGER.debug("Unable to parse event for SID: %s, error: %s\nXML:\n%s", sid, err, body)
             return HTTPStatus.BAD_REQUEST
         for el_property in el_root.findall("./event:property", NS):
             for el_state_var in el_property:
@@ -168,6 +183,46 @@ class UpnpEventHandler:
         service.notify_changed_state_variables(changes)
 
         return HTTPStatus.OK
+
+    @contextmanager
+    def _pending_subscribe(self) -> Iterator[None]:
+        """Keep a backlog while a SUBSCRIBE is pending, clear it once none is."""
+        self._subscribes_pending += 1
+        try:
+            yield
+        finally:
+            self._subscribes_pending -= 1
+            if not self._subscribes_pending:
+                self._backlog.clear()
+
+    def _replay_backlog(self, service: UpnpService, sid: ServiceId) -> None:
+        """Handle the event which arrived before the response to the SUBSCRIBE, if any."""
+        body = self._backlog.pop(sid, None)
+        if body is not None:
+            _LOGGER.debug("Re-playing backlogged NOTIFY for SID: %s", sid)
+            try:
+                self._handle_event(service, sid, body)
+            except Exception:  # pylint: disable=broad-except
+                # An error in on_event does not make the subscription fail.
+                _LOGGER.exception("Error handling backlogged NOTIFY for SID: %s", sid)
+
+    def _add_to_backlog(self, sid: ServiceId, body: str) -> None:
+        """Store a NOTIFY for a SID which is not known yet, dropping the oldest ones to stay within limits."""
+        if len(body) > BACKLOG_MAX_SIZE:
+            _LOGGER.debug("Not storing too large NOTIFY in backlog for SID: %s", sid)
+            return
+
+        self._backlog.pop(sid, None)
+        while self._backlog and (
+            len(self._backlog) >= BACKLOG_MAX_ENTRIES
+            or sum(len(stored) for stored in self._backlog.values()) + len(body) > BACKLOG_MAX_SIZE
+        ):
+            dropped_sid = next(iter(self._backlog))
+            _LOGGER.debug("Dropping NOTIFY from backlog for SID: %s", dropped_sid)
+            del self._backlog[dropped_sid]
+
+        _LOGGER.debug("Storing NOTIFY in backlog for SID: %s", sid)
+        self._backlog[sid] = body
 
     async def async_subscribe(
         self,
@@ -198,8 +253,18 @@ class UpnpEventHandler:
             "HOST": urlparse(service.event_sub_url).netloc,
             "CALLBACK": f"<{self.callback_url}>",
         }
-        backlog_request = HttpRequest("SUBSCRIBE", service.event_sub_url, headers, None, allow_redirects=False)
-        response = await self._requester.async_http_request(backlog_request)
+        request = HttpRequest("SUBSCRIBE", service.event_sub_url, headers, None, allow_redirects=False)
+        with self._pending_subscribe():
+            return await self._async_do_subscribe(service, request, timeout)
+
+    async def _async_do_subscribe(
+        self,
+        service: UpnpService,
+        request: HttpRequest,
+        timeout: timedelta,
+    ) -> tuple[ServiceId, timedelta]:
+        """Perform the SUBSCRIBE request, register the subscription and replay its backlog."""
+        response = await self._requester.async_http_request(request)
 
         # check results
         if response.status_code != 200:
@@ -224,12 +289,7 @@ class UpnpEventHandler:
         self._subscriptions[sid] = service
         _LOGGER.debug("Subscribed, service: %s, SID: %s, timeout: %s", service, sid, timeout)
 
-        # replay any backlog we have for this service
-        if sid in self._backlog:
-            _LOGGER.debug("Re-playing backlogged NOTIFY for SID: %s", sid)
-            backlog_request = self._backlog[sid]
-            await self.handle_notify(backlog_request)
-            del self._backlog[sid]
+        self._replay_backlog(service, sid)
 
         return sid, timeout
 
@@ -275,6 +335,9 @@ class UpnpEventHandler:
         self._subscriptions[sid] = service
         _LOGGER.debug("Resubscribed, service: %s, SID: %s, timeout: %s", service, sid, timeout)
 
+        # An event for a new SID can have arrived before the response as well.
+        self._replay_backlog(service, sid)
+
         return sid, timeout
 
     async def async_resubscribe(
@@ -303,7 +366,8 @@ class UpnpEventHandler:
 
         sid, service = self._sid_and_service(service_or_sid)
         try:
-            return await self._async_do_resubscribe(service, sid, timeout)
+            with self._pending_subscribe():
+                return await self._async_do_resubscribe(service, sid, timeout)
         except UpnpConnectionError as err:
             _LOGGER.debug(
                 "Resubscribe for %s failed: %s. Device offline, not retrying.",
@@ -359,6 +423,7 @@ class UpnpEventHandler:
 
     async def async_unsubscribe_all(self) -> None:
         """Unsubscribe all subscriptions."""
+        self._backlog.clear()
         sids = list(self._subscriptions)
         await asyncio.gather(
             *(self.async_unsubscribe(sid) for sid in sids),
