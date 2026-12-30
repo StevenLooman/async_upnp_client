@@ -8,9 +8,9 @@ from asyncio.events import AbstractEventLoop
 from contextlib import suppress
 from datetime import datetime, timedelta
 from functools import lru_cache
-from ipaddress import IPv4Address, IPv6Address, ip_address
+from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
 from typing import TYPE_CHECKING, Any, Callable, Coroutine, KeysView, Mapping
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 
 from async_upnp_client.advertisement import SsdpAdvertisementListener
 from async_upnp_client.const import (
@@ -45,8 +45,18 @@ IGNORED_HEADERS = {
 
 
 # Hostnames that are reserved or conventionally resolve to loopback. RFC 6761
-# additionally reserves the whole ``.localhost`` TLD, handled separately.
-_LOOPBACK_HOSTNAMES = frozenset({"localhost", "localhost.localdomain"})
+# additionally reserves the whole ``.localhost`` TLD, handled separately. The
+# ``ip6-`` names are in the default /etc/hosts of Debian and derivatives.
+_LOOPBACK_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
+
+# Hosts a location may have: a DNS name or IPv4 address, or an IPv6 address with an optional zone.
+# RFC 3986 section 3.2.2 only allows ASCII; an internationalised name has to be in its xn-- form.
+# Everything else is rejected, such as other Unicode or percent-encoded characters, as aiohttp can
+# read these as another host than urllib does. Underscores are not valid, but are used by devices.
+_LOCATION_HOSTNAME_RE = re.compile(r"[a-z0-9._-]+|[0-9a-f]*:[0-9a-f:.]*(?:%[a-z0-9._~%-]+)?", re.ASCII | re.IGNORECASE)
+
+# Deprecated IPv4-compatible IPv6 addresses (RFC 4291 section 2.5.5.1), e.g. ::127.0.0.1.
+_IPV4_COMPATIBLE_NETWORK = IPv6Network("::/96")
 
 
 def _parse_ip_literal(hostname: str) -> IPv4Address | IPv6Address | None:
@@ -55,13 +65,19 @@ def _parse_ip_literal(hostname: str) -> IPv4Address | IPv6Address | None:
     Returns the address, or None if hostname is a DNS name. Besides the usual
     dotted-quad and standard IPv6 literals, this recognises the alternative
     numeric IPv4 encodings the OS resolver accepts -- decimal, octal, hex and
-    short forms such as ``2130706433``, ``0177.0.0.1`` or ``127.1`` -- as well
-    as percent-encoded variants, so that a loopback or link-local address cannot
-    be smuggled past the filter in an obfuscated form. Real LAN devices never
-    advertise these encodings, so normalising them carries no false-positive
-    risk.
+    short forms such as ``2130706433``, ``0177.0.0.1`` or ``127.1`` -- so that a
+    loopback or link-local address cannot be smuggled past the filter in an
+    obfuscated form. Real LAN devices never advertise these encodings, so
+    normalising them carries no false-positive risk.
+
+    The zone of an IPv6 address (``fe80::1%25eth0``) is ignored, as it does not
+    change which address is connected to.
+
+    :raise ValueError: hostname has a colon, but is not an IPv6 address.
     """
-    hostname = unquote(hostname)
+    if ":" in hostname:
+        return IPv6Address(hostname.partition("%")[0])
+
     try:
         return ip_address(hostname)
     except ValueError:
@@ -83,12 +99,16 @@ def is_valid_location(location: str) -> bool:
 
     Rejects loopback, unspecified and IPv4 link-local (169.254.0.0/16, which
     includes cloud-metadata endpoints) addresses. Uses proper URL/IP parsing
-    rather than substring matching, so numeric, obfuscated (decimal/octal/hex)
-    and IPv4-mapped-IPv6 forms of those addresses are caught too. A trailing
-    root-label dot is normalised away, and the reserved loopback names
-    ``localhost``, any ``*.localhost`` name (RFC 6761) and ``localhost.localdomain``
-    are rejected by name. RFC1918/ULA and IPv6 link-local (fe80::/10) addresses
-    are allowed, as those are where regular LAN UPnP devices live.
+    rather than substring matching, so numeric, obfuscated (decimal/octal/hex),
+    IPv4-mapped and IPv4-compatible IPv6 forms of those addresses are caught too.
+    A trailing root-label dot is normalised away, and the reserved loopback names
+    ``localhost``, any ``*.localhost`` name (RFC 6761), ``localhost.localdomain``,
+    ``ip6-localhost`` and ``ip6-loopback`` are rejected by name. RFC1918/ULA and
+    IPv6 link-local (fe80::/10) addresses are allowed, as those are where regular
+    LAN UPnP devices live.
+
+    A host with other characters than ASCII letters, digits, ``.``, ``-`` and ``_``
+    is rejected, unless it is an IPv6 address.
 
     This is best-effort defence-in-depth, not a security boundary: an arbitrary
     DNS name that resolves to a loopback/link-local address (including via DNS
@@ -98,13 +118,18 @@ def is_valid_location(location: str) -> bool:
         return False
 
     try:
-        hostname = urlparse(location).hostname
+        hostname = urlparse(location).hostname or ""
+        return _LOCATION_HOSTNAME_RE.fullmatch(hostname) is not None and _is_valid_location_hostname(hostname)
     except ValueError:
-        # Malformed URL (e.g. an unbalanced IPv6 bracket); reject it.
+        # Malformed URL (e.g. an unbalanced IPv6 bracket) or IPv6 address; reject it.
         return False
+
+
+def _is_valid_location_hostname(hostname: str) -> bool:
+    """Validate if this hostname of a location is usable, see is_valid_location()."""
     # Normalise a trailing root-label dot, e.g. "127.0.0.1." or "localhost.",
     # then reject reserved/conventional loopback names (no DNS resolution needed).
-    hostname = (hostname or "").rstrip(".")
+    hostname = hostname.rstrip(".")
     if not hostname or hostname in _LOOPBACK_HOSTNAMES or hostname.endswith(".localhost"):
         return False
 
@@ -113,8 +138,15 @@ def is_valid_location(location: str) -> bool:
         # Not an IP literal, but a DNS name; allow it.
         return True
 
-    # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) to its embedded IPv4.
-    ip_addr = getattr(ip_addr, "ipv4_mapped", None) or ip_addr
+    if ip_addr.is_loopback or ip_addr.is_unspecified:
+        return False
+
+    # Unwrap IPv4-mapped (::ffff:127.0.0.1) and IPv4-compatible (::127.0.0.1) IPv6 to the embedded IPv4.
+    if isinstance(ip_addr, IPv6Address):
+        if ip_addr.ipv4_mapped:
+            ip_addr = ip_addr.ipv4_mapped
+        elif ip_addr in _IPV4_COMPATIBLE_NETWORK:
+            ip_addr = IPv4Address(int(ip_addr) & 0xFFFFFFFF)
     if ip_addr.is_loopback or ip_addr.is_unspecified:
         return False
 

@@ -104,9 +104,51 @@ async def see_search(ssdp_listener: SsdpListener, request_line: str, headers: Ca
         "http://localhost.localdomain./desc.xml",
         "http://evil.localhost/desc.xml",  # RFC 6761 reserves *.localhost
         "http://foo.bar.localhost/desc.xml",
+        # Not ASCII. yarl, and thus aiohttp, maps these to loopback/link-local/unspecified with IDNA (UTS 46)
+        # (GHSA-vpx9-qfx7-2gm6):
+        "http://127\u30020\u30020\u30021/desc.xml",  # ideographic full stop
+        "http://127\uff0e0\uff0e0\uff0e1/desc.xml",  # fullwidth full stop
+        "http://127\uff610\uff610\uff611/desc.xml",  # halfwidth ideographic full stop
+        "http://\uff11\uff12\uff17.0.0.1/desc.xml",  # fullwidth digits
+        "http://169\u3002254\u3002169\u3002254/latest/",
+        "http://0\u30020\u30020\u30020/desc.xml",
+        "http://127\u30021/desc.xml",  # short form
+        "http://0x7f\u30021/desc.xml",  # hex short form
+        "http://\uff12\uff11\uff13\uff10\uff17\uff10\uff16\uff14\uff13\uff13/desc.xml",  # fullwidth decimal
+        "http://127.0.0.1\u3002/desc.xml",  # trailing root-label dot
+        "http://localhost\u3002/desc.xml",
+        "http://\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54/desc.xml",  # fullwidth localhost
+        "http://[::127.0.0.1]/desc.xml",  # IPv4-compatible IPv6 loopback
+        "http://[::169.254.169.254]/desc.xml",  # IPv4-compatible IPv6 link-local
         # Malformed URLs must be rejected, not raise:
         "http://[::1/desc.xml",  # unbalanced IPv6 bracket
         "http://[bad/desc.xml",
+        "http://localho\u017ft/desc.xml",  # long s, equals an s when ignoring the case of Unicode
+        # No host:
+        "http://",
+        "http:///desc.xml",
+        "http:desc.xml",
+        # Other characters which are not accepted in a host:
+        "http://b\u00fccher.lan/desc.xml",  # IDN name which is not in its xn-- form
+        "http://192.168.1.1%00/desc.xml",
+        "http://192%2e168.1.1/desc.xml",
+        "http://192.168.1.1\\.lan/desc.xml",
+        "http://a b/desc.xml",
+        "http://[fe80::1%\u0661]/desc.xml",
+        "http://[1:2]/desc.xml",  # not an IPv6 address
+        # The zone of an IPv6 address is ignored when connecting to these:
+        "http://[::1%01]/desc.xml",
+        "http://[::1%25]/desc.xml",
+        "http://[::1%31]/desc.xml",  # not ::11
+        "http://[::1%25lo]/desc.xml",
+        "http://[::%01]/desc.xml",
+        "http://[::ffff:127.0.0.1%01]/desc.xml",
+        "http://[::ffff:169.254.169.254%01]/latest/",
+        "http://[::ffff:169.254.169.254%31]/latest/",
+        "http://[::127.0.0.1%01]/desc.xml",
+        # Loopback names in the default /etc/hosts of Debian:
+        "http://ip6-localhost/desc.xml",
+        "http://ip6-loopback/desc.xml",
     ],
 )
 def test_is_valid_location_rejects(location: str) -> None:
@@ -127,6 +169,13 @@ def test_is_valid_location_rejects(location: str) -> None:
         "http://dlna_dmr:1234/device.xml",  # DNS name
         "http://my-device.local./desc.xml",  # trailing-dot FQDN, not loopback
         "https://192.168.1.1:49152/desc.xml",
+        "http://xn--bcher-kva.lan/desc.xml",  # IDN name
+        "http://My-Device.LAN/desc.xml",
+        "http://192.168.1.1/b\u00fccher.xml",  # only the host has to be ASCII
+        "http://[fe80::1%25eth0]:1234/desc.xml",  # IPv6 link-local with zone
+        "http://[fe80::1%eth0]:1234/desc.xml",
+        "http://[fe80::1%2]:1234/desc.xml",
+        "http://[::ffff:192.168.1.1]/desc.xml",  # IPv4-mapped RFC1918
     ],
 )
 def test_is_valid_location_accepts(location: str) -> None:
